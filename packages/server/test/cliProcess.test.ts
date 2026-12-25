@@ -38,8 +38,8 @@ it('releases inherited pipes when a launcher crashes before its child exits', as
     }
     expect(process.kill(pid, 0)).toBe(true);
     await killOrphans(launcher, startedAt);
-    await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2000 });
     if (process.platform === 'win32') expect(() => process.kill(pid, 0)).toThrow();
+    await vi.waitFor(() => expect(closed).toBe(true), { timeout: 2000 });
   } finally {
     if (!closed && pid > 0) {
       try { process.kill(pid, 'SIGKILL'); } catch { /* Already gone. */ }

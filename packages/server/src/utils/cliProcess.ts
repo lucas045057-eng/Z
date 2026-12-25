@@ -196,8 +196,13 @@ export async function killOrphans(child: ChildProcess, startedAt = Math.floor(pe
     try { process.kill(-child.pid, 'SIGKILL'); } catch {}
     return;
   }
-  const env = { Z_PARENT_PID: String(child.pid), Z_STARTED_MS: String(startedAt),
-    Z_EXITED_MS: String(Date.now()) };
+  const env = {
+    SystemRoot: process.env.SystemRoot ?? 'C:\\Windows',
+    PATHEXT: '.EXE',
+    Z_PARENT_PID: String(child.pid),
+    Z_STARTED_MS: String(startedAt),
+    Z_EXITED_MS: String(Date.now()),
+  };
   await new Promise<void>(done => execFile(systemExe('WindowsPowerShell/v1.0/powershell'),
     ['-NoProfile', '-NonInteractive', '-Command', orphanCleanup],
     { env, timeout: 5000, windowsHide: true, shell: false }, () => done()));
