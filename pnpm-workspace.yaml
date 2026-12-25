@@ -1,0 +1,9 @@
+packages:
+  - packages/*
+
+storeDir: .pnpm-store
+cacheDir: .pnpm-cache
+stateDir: .pnpm-state
+
+allowBuilds:
+  esbuild: true

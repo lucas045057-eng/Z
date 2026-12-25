@@ -1,0 +1,71 @@
+.settings-profile,
+.settings-lan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.settings-profile h3,
+.settings-lan h3,
+.settings-actions [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+.settings-profile h3 svg, .settings-lan h3 svg { color: var(--fg-charcoal); }
+.settings-actions [role="status"] { color: #087c41; font-size: 13px; }
+.settings-actions, .settings-reset, .settings-switch, .settings-details > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-actions { justify-content: flex-end; gap: 12px; }
+.settings-lan {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+}
+.settings-switch { min-height: 42px; font-size: 14px; font-weight: 500; }
+.settings-switch span {
+  display: flex;
+  width: 44px;
+  padding: 3px;
+  background: #d4d4d4;
+  border-radius: 24px;
+  transition: background-color 140ms ease-out;
+}
+.settings-switch span::before {
+  content: '';
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+  transition: transform 140ms ease-out;
+}
+.settings-switch[aria-checked="true"] span { background: var(--running); }
+.settings-switch[aria-checked="true"] span::before { transform: translateX(19px); }
+.settings-pairing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 16px 16px 19px;
+  background: #f4f9ff;
+  border: 1px solid #d4e8ff;
+  border-radius: 18px;
+  font-size: 14px;
+}
+.settings-pairing img { border-radius: 12px; background: #fff; image-rendering: pixelated; }
+.settings-details { display: grid; flex: 1 1 250px; min-width: 0; gap: 12px; overflow-wrap: anywhere; }
+.settings-details p, .settings-lan .muted { font-size: 13px; line-height: 1.7; }
+.settings-details p { color: var(--fg-secondary); }
+.settings-details strong { color: var(--accent); font-size: 21px; letter-spacing: .1em; font-variant-numeric: tabular-nums; }
+.settings-reset { gap: 12px; }
+@media (max-width: 480px) {
+  .settings-pairing { padding: 12px 12px 15px; }
+  .settings-details strong { font-size: 20px; letter-spacing: .06em; }
+}

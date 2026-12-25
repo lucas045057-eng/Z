@@ -1,0 +1,75 @@
+.modal {
+  width: min(550px, 100% - 2 * max(12px, env(safe-area-inset-left), env(safe-area-inset-right)));
+  max-width: none;
+  max-height: calc(100dvh - 2 * max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom)));
+  overflow: auto;
+  margin: auto;
+  padding: 0;
+  overscroll-behavior: contain;
+  scroll-padding-block: 80px 24px;
+  color: var(--fg-primary);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+}
+.modal::backdrop { background: rgb(0 0 0 / 28%); backdrop-filter: blur(4px); }
+.modal > .modal { max-width: 380px; }
+.modal > .modal::backdrop { background: rgb(0 0 0 / 16%); backdrop-filter: blur(2px); }
+.modal header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px 13px 24px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.modal h2 { font-size: 19px; font-weight: 650; overflow-wrap: anywhere; }
+.modal h2[tabindex="-1"] { outline: none; }
+.modal-body { padding: 22px 24px 26px; overflow-wrap: anywhere; }
+
+.unlock {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px;
+  background: #fff;
+  text-align: center;
+}
+.unlock section, .unlock form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 18px;
+  width: min(100%, 320px);
+}
+.unlock .brand img { width: 64px; margin-bottom: 6px; }
+.unlock label { color: var(--fg-secondary); }
+.unlock input {
+  width: 100%;
+  min-width: 0;
+  height: 64px;
+  padding-left: .45em;
+  border: 1px solid #e5e5e5;
+  border-radius: 16px;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: .45em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  caret-color: var(--accent);
+}
+.unlock input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.unlock .btn { min-height: 46px; }
+
+@media (max-width: 520px) {
+  .modal header { padding: 9px 10px 9px 16px; }
+  .modal-body { padding: 16px 16px 20px; }
+}

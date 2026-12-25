@@ -1,0 +1,35 @@
+{
+  "name": "@z/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/multipart": "^9.3.0",
+    "@z/shared": "workspace:*",
+    "croner": "^11.2.0",
+    "fastify": "^5.7.4",
+    "qrcode": "^1.5.4",
+    "saxes": "6.0.0",
+    "unpdf": "3.1.0",
+    "yauzl": "3.4.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/yauzl": "3.4.0",
+    "fflate": "0.8.4",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

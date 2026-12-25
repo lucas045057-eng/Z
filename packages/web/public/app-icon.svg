@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="back" x1=".2" x2=".8" y2="1">
+      <stop stop-color="#079fff"/>
+      <stop offset=".5" stop-color="#1d4afa"/>
+      <stop offset="1" stop-color="#4216e4"/>
+    </linearGradient>
+    <linearGradient id="middle" x1=".2" x2=".8" y2="1">
+      <stop stop-color="#52e5ff"/>
+      <stop offset=".5" stop-color="#008aff"/>
+      <stop offset="1" stop-color="#0756f8"/>
+    </linearGradient>
+    <path id="card" d="M0 10Q0 0 10 0H17V27H14L3 38Q0 41 0 36Z"/>
+  </defs>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #terminal { fill: #f2f6ff }
+      #prompt { stroke: #101420 }
+    }
+  </style>
+  <g transform="matrix(1 -.25 0 1 0 0)">
+    <use href="#card" x="2" y="25" fill="url(#back)"/>
+    <use href="#card" x="12" y="21.5" fill="url(#middle)"/>
+    <path id="terminal" fill="#101420" d="M22 28Q22 18 32 18H52Q62 18 62 28V40Q62 50 52 50H36L25 57Q22 59 22 55Z"/>
+    <path id="prompt" d="M31 27L38 34L31 41M45 41H53" fill="none" stroke="#fff" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

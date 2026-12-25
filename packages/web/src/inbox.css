@@ -1,0 +1,62 @@
+.inbox-heading, .inbox-row > header, .inbox-byline, .inbox-row > footer,
+.inbox-row > footer :is(button, a), .inbox-error, .inbox-failure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inbox-heading { justify-content: space-between; padding: 16px 8px 0; min-height: 54px; }
+.inbox-heading h1 { font-size: 20px; font-weight: 650; }
+.inbox-row > footer :is(button, a) {
+  border-radius: 9999px;
+  min-height: 36px;
+  padding-inline: 8px;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.inbox-row > footer a, .inbox-row > footer button svg { color: var(--accent); }
+.inbox-row > footer :is(button:not(:disabled), a):hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.inbox-tabs { margin-bottom: 10px; }
+.inbox-error { justify-content: center; padding: 18px; }
+.inbox-row {
+  --inset: 18px;
+  --indent: 52px;
+  min-width: 0;
+  padding: 18px var(--inset) 10px calc(var(--inset) + var(--indent));
+  overflow-wrap: anywhere;
+}
+.inbox-row + .inbox-row { border-top: 1px solid var(--line); }
+.inbox-row > header { margin-left: calc(-1 * var(--indent)); gap: 12px; line-height: 1.4; }
+.inbox-row > header > div { min-width: 0; }
+.inbox-byline strong { font-weight: 600; }
+.inbox-tag, .inbox-row time { font-size: 12px; color: var(--muted); }
+.inbox-tag { flex: none; background: var(--surface); border-radius: 999px; padding: 2px 8px; }
+.inbox-unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.inbox-preview { margin-top: 8px; }
+.inbox-preview .moment-prose:not(:focus-within), .inbox-failure p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  max-height: 7em;
+  overflow: hidden;
+}
+.inbox-failure {
+  align-items: flex-start;
+  background: #fff1f1;
+  color: #bc2d32;
+  padding: 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  margin-top: 10px;
+}
+.inbox-failure svg { flex: none; margin-top: 3px; }
+.inbox-row > footer { justify-content: space-between; flex-wrap: wrap; margin: 6px -8px -3px; }
+@media (max-width: 519px) {
+  .inbox-heading { min-height: 40px; padding: 0 4px; }
+  .inbox-heading h1 { font-size: 18px; }
+  .inbox-row { --inset: 14px; --indent: 0px; padding-top: 14px; }
+  .inbox-row > header { gap: 10px; }
+}

@@ -1,0 +1,61 @@
+.avatar-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+.avatar-field-heading button {
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--edge-primary);
+  font-size: 13px;
+}
+.avatar-field-heading button:not(:disabled):hover { background: var(--accent-soft); }
+.avatar-field-heading [role="status"] { color: var(--muted); font-size: 13px; }
+.avatar-field-editor {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 4px 16px;
+  align-items: center;
+}
+.avatar-field-picker {
+  grid-row: span 2;
+  position: relative;
+  display: grid;
+  border-radius: 50%;
+}
+.avatar-field-picker > span:last-child {
+  position: absolute;
+  bottom: -2px;
+  right: -3px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid white;
+  border-radius: 50%;
+  color: white;
+  background: var(--fg-primary);
+}
+.avatar-field-picker:not(:disabled):hover > span:last-child { background: var(--edge-primary); }
+.avatar-field-options { display: flex; gap: 4px; flex-wrap: wrap; }
+.avatar-field-options button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  font-size: 19px;
+  line-height: 1;
+}
+.avatar-field-options button:not(:disabled):hover { background: var(--hover); }
+.avatar-field-options button[aria-pressed="true"] { background: var(--accent-soft); }
+.avatar-field button:disabled { opacity: .6; }
+@media (max-width: 480px) {
+  .avatar-field-editor { column-gap: 12px; }
+  .avatar-field .avatar-field-editor input { font-size: 16px; }
+  .avatar-field-editor input::placeholder { font-size: 13px; }
+  .avatar-field-options { flex-wrap: nowrap; }
+  .avatar-field-options button { flex: 0 1 44px; height: 44px; }
+}

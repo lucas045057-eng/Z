@@ -1,0 +1,60 @@
+.todo-panel { font-size: 14px; }
+.todo-editor, .todo-row, .todo-confirm { display: flex; align-items: center; gap: 7px; }
+.todo-editor {
+  padding: 5px 6px 5px 12px;
+  background: var(--surface);
+  border-radius: 12px;
+  flex-wrap: wrap;
+}
+.todo-editor:focus-within { box-shadow: 0 0 0 2px var(--accent-soft), inset 0 0 0 1px var(--accent); }
+.todo-editor input { min-width: 0; flex: 1; line-height: 28px; outline: none; }
+.todo-editor .error { flex-basis: 100%; }
+.todo-editor button, .todo-remove {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.todo-editor [type="submit"] { color: white; background: var(--accent); }
+.todo-editor [type="submit"]:disabled { color: var(--muted); background: #e6e6e8; }
+.todo-panel > ul, .todo-panel details { margin-top: 10px; }
+.todo-panel li { padding: 4px 0; }
+.todo-panel li + li, .todo-panel > ul + details { border-top: 1px solid var(--line); }
+.todo-row { min-height: 34px; gap: 9px; }
+.todo-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin-left: 2px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.todo-text { flex: 1; padding: 5px 0; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.todo-text:hover { color: var(--accent); }
+.todo-remove:hover { color: var(--danger); background: #fff1f1; }
+.todo-confirm { justify-content: flex-end; font-size: 13px; }
+.todo-confirm button { padding: 4px 8px; color: var(--muted); }
+.todo-confirm button:last-child { color: #d92d32; }
+.todo-panel summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+.todo-panel summary::-webkit-details-marker { display: none; }
+.todo-panel details[open] summary svg { transform: rotate(90deg); }
+.todo-panel details .todo-text { color: var(--muted); text-decoration: line-through; }
+@media (hover: hover) {
+  .todo-row:not(:hover, :focus-within) .todo-remove { opacity: 0; }
+}
+@media (width < 1120px) {
+  .todo-editor input { font-size: 16px; }
+  .todo-editor button, .todo-remove { width: 36px; height: 36px; }
+  .todo-row { min-height: 42px; }
+}

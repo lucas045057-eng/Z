@@ -1,0 +1,53 @@
+.me-profile {
+  padding: clamp(22px, 4vh, 40px) 12px 12px;
+  overflow-wrap: anywhere;
+}
+.me-profile .avatar { box-shadow: 0 0 0 1px var(--line); }
+.me-profile .agent-meta svg { flex: none; }
+.me-profile .agent-meta a { color: var(--edge-primary); }
+.me-profile .agent-meta a:hover { background: var(--accent-soft); }
+.me-profile .agent-metrics { margin-inline: 0; }
+.me-profile .agent-metrics button:hover { color: var(--accent); }
+.me-editor { display: flex; flex-direction: column; gap: 14px; }
+.me-editor-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.me-editor, .me-editor :is(label, input, textarea) { min-width: 0; }
+.me-tabs {
+  position: sticky;
+  z-index: 8;
+  top: var(--bar-height);
+  margin-bottom: 12px;
+  background: rgb(255 255 255 / 95%);
+  backdrop-filter: blur(14px);
+}
+.me-replies > li + li, .me-archive li + li { border-top: 1px solid var(--line); }
+.me-replies a {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.me-replies blockquote {
+  border-left: 3px solid var(--line);
+  margin-top: 10px;
+  padding-inline: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.me-replies blockquote strong { margin-right: 8px; }
+.me-replies a:hover blockquote { border-color: var(--accent); }
+.me-replies a:hover time, .me-archive a:hover { color: var(--accent); }
+.moment-photos.me-photos { width: 100%; gap: clamp(5px, 1.5vw, 10px); }
+.me-archive { margin-top: 20px; padding: 18px 20px 5px; }
+.me-agents { margin-top: 0; padding-top: 5px; }
+.me-archive h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
+.me-archive li { padding: 14px 0; }
+.me-archive .btn { padding-inline: 12px; font-size: 13px; }
+@media (max-width: 519px) {
+  .me-profile { padding: 14px 6px 8px; }
+  .me-profile .agent-metrics { column-gap: 12px; }
+  .me-replies a { padding: 14px; gap: 10px; }
+  .me-archive { padding-inline: 14px; }
+  .me-archive li > div, .me-archive li a { gap: 7px; }
+  .me-editor-pair { grid-template-columns: minmax(0, 1fr); }
+}

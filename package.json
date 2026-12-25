@@ -1,0 +1,20 @@
+{
+  "name": "z",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.17.0",
+  "engines": {
+    "node": ">=24.14.0",
+    "pnpm": ">=11"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @z/shared build && pnpm --parallel --filter @z/server --filter @z/web run dev",
+    "dev:server": "pnpm --filter @z/shared build && pnpm --filter @z/server dev",
+    "dev:web": "pnpm --filter @z/shared build && pnpm --filter @z/web dev",
+    "build": "pnpm --filter @z/shared build && pnpm --filter @z/web build && pnpm --filter @z/server build",
+    "start": "node packages/server/dist/index.js",
+    "typecheck": "pnpm --filter @z/shared build && pnpm -r run typecheck",
+    "test": "pnpm build && pnpm -r run test"
+  }
+}
