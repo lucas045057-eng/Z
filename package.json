@@ -1,7 +1,17 @@
 {
   "name": "z",
+  "description": "Local-first personal AI agent workbench with an X-style feed, direct chats, approvals, skills, and LAN mobile pairing.",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lucas045057-eng/Z.git"
+  },
+  "homepage": "https://github.com/lucas045057-eng/Z#readme",
+  "bugs": {
+    "url": "https://github.com/lucas045057-eng/Z/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.17.0",
   "engines": {
@@ -15,6 +25,6 @@
     "build": "pnpm --filter @z/shared build && pnpm --filter @z/web build && pnpm --filter @z/server build",
     "start": "node packages/server/dist/index.js",
     "typecheck": "pnpm --filter @z/shared build && pnpm -r run typecheck",
-    "test": "pnpm build && pnpm -r run test"
+    "test": "pnpm build && pnpm -r --workspace-concurrency=1 run test"
   }
 }

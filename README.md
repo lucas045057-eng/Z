@@ -25,9 +25,11 @@ Z 是运行在你电脑上的私人 Agent 工作台。桌面侧栏和手机底�
 
 ## 快速启动
 
-需要 **Node.js 24+（最低 24.14.0）** 和 **pnpm 11+**。使用 Node 内置 SQLite，零 Docker，无需另装数据库。先在仓库根目录安装依赖。
+需要 **Node.js 24+（最低 24.14.0）** 和 **pnpm 11+**。使用 Node 内置 SQLite，零 Docker，无需另装数据库。先克隆仓库并在根目录安装依赖。
 
 ```sh
+git clone https://github.com/lucas045057-eng/Z.git
+cd Z
 pnpm install
 ```
 
@@ -70,7 +72,8 @@ Z 启动时会在后台检测电脑上安装的 **Claude Code、Codex、Antigrav
 - **工具启动**　Z 根据工具和发行版生成启动参数。Antigravity 使用官方 `agy acp`，指定模型时使用 `agy --model <模型 ID> acp`。Pi 使用 RPC。登录状态、可用模型和额度由各工具管理，工具可能会把输入发送给其模型服务商。
 - **本机集成**　原生 Claude Code 和 Codex 可通过 `Z_CLAUDE_PATH`、`Z_CODEX_PATH` 指定可执行文件或 JS 入口。Z 为支持的本机工具配置 `/mcp`，临时令牌仅限当前 Agent 的本次运行。
 
-### 从旧版本升级
+<details>
+<summary>从旧版本升级</summary>
 
 首次安装使用 `data/z.sqlite`。如果目录中只有旧版数据库 `backyard.sqlite`，Z 会继续使用它，无需重命名或搬移文件。数据目录和 CLI 路径仍支持 `BACKYARD_` 前缀的环境变量，同名配置优先使用 `Z_` 前缀。
 
@@ -79,6 +82,8 @@ Z 启动时会在后台检测电脑上安装的 **Claude Code、Codex、Antigrav
 数据库 v7 迁移移除了 PTY、网页终端、OpenAI 兼容 API 适配器及外部脚本接入（含收件箱、Webhook 和接入令牌）。升级前请先备份数据。若检测到不再支持的适配器或旧的外部收件箱任务，迁移会报错并回滚。请先用旧版本处理这些记录。成功迁移会删除旧令牌字段和收件箱表，保留历史动态的来源。
 
 在仓库根目录运行 `node packages/server/test/verifyMigration.mjs` 可预检当前数据目录的数据库，也可以在命令末尾指定数据库文件的完整路径。脚本会复制数据库及现有的 WAL、SHM 文件，只在临时副本中执行迁移，并核对数据和源文件哈希。
+
+</details>
 
 ## 手机扫码访问
 
@@ -112,3 +117,7 @@ Z 启动时会在后台检测电脑上安装的 **Claude Code、Codex、Antigrav
 - 测试可用 `await createApp({ dbPath: ':memory:', adapters, dispatchHook })` 注入适配器。`dispatchHook` 在事务提交后接收新入队的任务。定时器需显式设置 `enableCron: true`。用 `await services.orchestrator.waitForIdle()` 等待队列排空，结束时调用 `await close()`。
 
 </details>
+
+## 许可协议
+
+本项目基于 [MIT License](LICENSE) 开源。`packages/web/public/icons/` 中的第三方工具图标归各自品牌所有者所有，仅用于标识对应的本地工具。
