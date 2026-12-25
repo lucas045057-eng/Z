@@ -45,6 +45,7 @@ import { WorktreeService } from './services/worktreeService.js';
 import { registerStatic } from './static.js';
 import { cookieOptions, LEGACY_SESSION_COOKIE, SESSION_COOKIE } from './utils/crypto.js';
 import { HttpError } from './utils/errors.js';
+import { checkRequestOriginAndHost } from './utils/requestGuard.js';
 
 export interface AppOptions {
   dbPath?: string;
@@ -173,7 +174,19 @@ export async function createApp(options: AppOptions = {}) {
     const path = req.routeOptions.url ?? req.url.split('?')[0]!;
     const api = path === '/api' || path.startsWith('/api/');
     if (api) reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff');
-    if (isLocal(req)) return;
+    const local = isLocal(req);
+    const guard = checkRequestOriginAndHost({
+      method: req.method,
+      path,
+      host: req.headers.host,
+      origin: req.headers.origin,
+      fetchSite: req.headers['sec-fetch-site'],
+      fetchMode: req.headers['sec-fetch-mode'],
+      isLocal: local,
+      localAddress: req.raw.socket?.localAddress,
+    });
+    if (!guard.ok) throw new HttpError(403, guard.message, guard.reason);
+    if (local) return;
     if (path === '/mcp') throw new HttpError(403, 'MCP 仅允许本机访问');
     if (path === '/api/skills/inspect-path') throw new HttpError(403, '仅本机可读取本地技能路径');
     if (req.method === 'POST' && (path === '/api/settings/lan' || path === '/api/settings/lan/reset-pin')) {

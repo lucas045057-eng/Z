@@ -142,3 +142,81 @@ it.each([false, true])('reopens persisted settings and credentials (legacy=%s)',
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('blocks DNS rebinding, cross-origin Origin, and cross-site Sec-Fetch-Site while allowing Vite dev proxy loopback', async () => {
+  const rebindLoopback = await server.app.inject({ url: '/api/settings', headers: { host: 'evil.com:4310' } });
+  expect(rebindLoopback.statusCode).toBe(403);
+  expect(rebindLoopback.json().code).toBe('forbidden_host');
+
+  const octalHost = await server.app.inject({ url: '/api/health', headers: { host: '0177.0.0.1:4310' } });
+  expect(octalHost.statusCode).toBe(403);
+  expect(octalHost.json().code).toBe('invalid_host');
+
+  const crossOrigin = await server.app.inject({
+    method: 'POST',
+    url: '/api/posts',
+    headers: { host: '127.0.0.1:4310', origin: 'http://evil.com' },
+    payload: { body: 'x' },
+  });
+  expect(crossOrigin.statusCode).toBe(403);
+  expect(crossOrigin.json().code).toBe('forbidden_origin');
+
+  const crossPort = await server.app.inject({
+    method: 'POST',
+    url: '/api/posts',
+    headers: { host: '127.0.0.1:4310', origin: 'http://127.0.0.1:9999' },
+    payload: { body: 'x' },
+  });
+  expect(crossPort.statusCode).toBe(403);
+  expect(crossPort.json().code).toBe('forbidden_origin');
+
+  const crossSitePost = await server.app.inject({
+    method: 'POST',
+    url: '/api/posts',
+    headers: { host: '127.0.0.1:4310', 'sec-fetch-site': 'cross-site' },
+    payload: { body: 'x' },
+  });
+  expect(crossSitePost.statusCode).toBe(403);
+  expect(crossSitePost.json().code).toBe('cross_site_request');
+
+  const crossSiteMcp = await server.app.inject({
+    method: 'GET',
+    url: '/mcp',
+    headers: { host: '127.0.0.1:4310', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+  });
+  expect(crossSiteMcp.statusCode).toBe(403);
+  expect(crossSiteMcp.json().code).toBe('cross_site_request');
+
+  const crossSiteNav = await server.app.inject({
+    method: 'GET',
+    url: '/api/health',
+    headers: { host: '127.0.0.1:4310', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' },
+  });
+  expect(crossSiteNav.statusCode).toBe(200);
+
+  const viteLoopback = await server.app.inject({
+    method: 'GET',
+    url: '/api/health',
+    headers: { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', 'sec-fetch-site': 'same-origin' },
+  });
+  expect(viteLoopback.statusCode).toBe(200);
+
+  await server.setLanEnabled(true);
+  const rebindLan = await server.app.inject({
+    url: '/api/health',
+    remoteAddress,
+    headers: { host: 'evil.com:4310' },
+  });
+  expect(rebindLan.statusCode).toBe(403);
+  expect(rebindLan.json().code).toBe('forbidden_host');
+
+  const lanCrossOrigin = await server.app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress,
+    headers: { host: '192.168.5.10:4310', origin: 'https://evil.com' },
+    payload: { pin: '000000' },
+  });
+  expect(lanCrossOrigin.statusCode).toBe(403);
+  expect(lanCrossOrigin.json().code).toBe('forbidden_origin');
+});

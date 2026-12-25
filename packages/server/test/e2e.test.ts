@@ -380,3 +380,25 @@ it('enforces LAN access on real sockets before login, after pairing and after di
   expect(response).toContain('未开启局域网访问');
   expect(await api('/api/feed')).toMatchObject({ items: [] });
 });
+
+it('rejects DNS rebinding and cross-origin loopback requests on real sockets', async () => {
+  const port = Number(new URL(server.origin).port);
+
+  const rebindSocket = connect({ host: '127.0.0.1', port, timeout: 5000 });
+  cleanup.defer(() => { rebindSocket.destroy(); });
+  rebindSocket.on('timeout', () => rebindSocket.destroy(new Error('Timed out waiting for DNS rebind response')));
+  await once(rebindSocket, 'connect');
+  rebindSocket.write('GET /api/settings HTTP/1.1\r\nHost: evil.com:' + port + '\r\nConnection: close\r\n\r\n');
+  const rebindResponse = await text(rebindSocket);
+  expect(rebindResponse).toMatch(/^HTTP\/1\.1 403 /);
+  expect(rebindResponse).toContain('forbidden_host');
+
+  const crossOrigin = await fetch(server.origin + '/api/posts', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://evil.com' },
+    body: JSON.stringify({ body: 'blocked' }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(crossOrigin.status).toBe(403);
+  expect(await crossOrigin.json()).toMatchObject({ code: 'forbidden_origin' });
+});
