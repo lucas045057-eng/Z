@@ -45,7 +45,8 @@ import { WorktreeService } from './services/worktreeService.js';
 import { registerStatic } from './static.js';
 import { cookieOptions, LEGACY_SESSION_COOKIE, SESSION_COOKIE } from './utils/crypto.js';
 import { HttpError } from './utils/errors.js';
-import { checkRequestOriginAndHost } from './utils/requestGuard.js';
+import type { LoginRateLimiterOptions } from './utils/loginRateLimiter.js';
+import { checkRequestOriginAndHost, normalizeIp } from './utils/requestGuard.js';
 
 export interface AppOptions {
   dbPath?: string;
@@ -59,6 +60,7 @@ export interface AppOptions {
   adapters?: Partial<Record<AdapterType, AgentAdapter>>;
   cliHome?: string;
   providerOptions?: ProviderRegistryOptions;
+  loginRateLimit?: LoginRateLimiterOptions;
 }
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -89,7 +91,7 @@ export async function createApp(options: AppOptions = {}) {
   const db = openDatabase(options.dbPath ?? databasePath(dataDir));
   const app = Fastify({ trustProxy: false, exposeHeadRoutes: false });
   const sse = new SseHub(options.heartbeatMs);
-  const settings = new SettingsService(db, sse);
+  const settings = new SettingsService(db, sse, options.loginRateLimit);
   const providers = new ProviderRegistry({ home: options.cliHome, ...options.providerOptions });
   const acp: AgentAdapter = options.adapters?.acp ?? new AcpAdapter();
   const releaseWorkspace = (id: string) => acp.disposeAgent?.(id);
@@ -161,7 +163,10 @@ export async function createApp(options: AppOptions = {}) {
     if (error instanceof z.ZodError) {
       return reply.code(400).send({ error: '请求参数无效', issues: error.issues.map(({ path, message }) => ({ path, message })) });
     }
-    if (error instanceof HttpError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+    if (error instanceof HttpError) {
+      if (error.headers) reply.headers(error.headers);
+      return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+    }
     if (error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number'
       && error.statusCode >= 400 && error.statusCode < 500) {
       return reply.code(error.statusCode).send({ error: error.message });
@@ -336,7 +341,8 @@ export async function createApp(options: AppOptions = {}) {
   app.get('/api/settings/lan/qr', async () => settings.qr());
   app.get('/api/auth/status', async req => settings.authStatus(isLocal(req), session(req)));
   app.post('/api/auth/login', async (req, reply) => {
-    const token = await settings.login(loginInput.parse(req.body));
+    const clientKey = normalizeIp(req.raw.socket?.remoteAddress) ?? 'unknown';
+    const token = await settings.login(loginInput.parse(req.body), clientKey);
     reply.setCookie(SESSION_COOKIE, token, cookieOptions);
     return settings.authStatus(isLocal(req), token);
   });

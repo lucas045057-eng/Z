@@ -220,3 +220,88 @@ it('blocks DNS rebinding, cross-origin Origin, and cross-site Sec-Fetch-Site whi
   expect(lanCrossOrigin.statusCode).toBe(403);
   expect(lanCrossOrigin.json().code).toBe('forbidden_origin');
 });
+
+it('rate-limits PIN brute force with 429 + Retry-After, resists X-Forwarded-For spoofing, and resets on reset-pin / disabling LAN', async () => {
+  await server.close();
+  server = await createApp({
+    dbPath: ':memory:',
+    loginRateLimit: { maxFailures: 3, baseLockoutMs: 30_000, globalPinMaxFailures: 10 },
+  });
+  await server.setLanEnabled(true);
+  const { lanPinPlain } = await settings();
+  const wrongPin = lanPinPlain === '123456' ? '234567' : '123456';
+
+  for (let i = 0; i < 3; i++) {
+    const res = await server.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      remoteAddress,
+      headers: { 'x-forwarded-for': `10.0.0.${i + 1}` },
+      payload: { pin: wrongPin },
+    });
+    expect(res.statusCode).toBe(401);
+  }
+
+  const blocked = await server.app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress,
+    headers: { 'x-forwarded-for': '10.9.9.9' },
+    payload: { pin: lanPinPlain! },
+  });
+  expect(blocked.statusCode).toBe(429);
+  expect(blocked.json().code).toBe('LOGIN_RATE_LIMITED');
+  expect(Number(blocked.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+  expect((await server.app.inject({ method: 'POST', url: '/api/settings/lan/reset-pin' })).statusCode).toBe(200);
+  const rotated = await settings();
+  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^z_session=/);
+
+  const wrong2 = rotated.lanPinPlain === '123456' ? '234567' : '123456';
+  for (let i = 0; i < 3; i++) {
+    expect((await server.app.inject({
+      method: 'POST', url: '/api/auth/login', remoteAddress, payload: { pin: wrong2 },
+    })).statusCode).toBe(401);
+  }
+  expect((await server.app.inject({
+    method: 'POST', url: '/api/auth/login', remoteAddress, payload: { pin: rotated.lanPinPlain! },
+  })).statusCode).toBe(429);
+
+  await server.setLanEnabled(false);
+  await server.setLanEnabled(true);
+  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^z_session=/);
+});
+
+it('rejects concurrent wrong-PIN bursts synchronously and keeps QR pairToken working during global PIN lockout', async () => {
+  await server.close();
+  server = await createApp({
+    dbPath: ':memory:',
+    loginRateLimit: { maxFailures: 3, baseLockoutMs: 30_000, globalPinMaxFailures: 4, globalPinLockoutMs: 60_000 },
+  });
+  await server.setLanEnabled(true);
+  const { lanPinPlain, lanPairToken } = await settings();
+  const wrongPin = lanPinPlain === '123456' ? '234567' : '123456';
+
+  const burst = await Promise.all(Array.from({ length: 6 }, () => server.app.inject({
+    method: 'POST', url: '/api/auth/login', remoteAddress: '192.168.5.20', payload: { pin: wrongPin },
+  })));
+  expect(burst.filter(res => res.statusCode === 401)).toHaveLength(3);
+  expect(burst.filter(res => res.statusCode === 429)).toHaveLength(3);
+
+  const fourthGlobal = await server.app.inject({
+    method: 'POST', url: '/api/auth/login', remoteAddress: '192.168.5.21', payload: { pin: wrongPin },
+  });
+  expect(fourthGlobal.statusCode).toBe(401);
+
+  const globalBlocked = await server.app.inject({
+    method: 'POST', url: '/api/auth/login', remoteAddress: '192.168.5.22', payload: { pin: lanPinPlain! },
+  });
+  expect(globalBlocked.statusCode).toBe(429);
+  expect(globalBlocked.json().code).toBe('LOGIN_RATE_LIMITED');
+  expect(Number(globalBlocked.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+  const qrRes = await server.app.inject({
+    method: 'POST', url: '/api/auth/login', remoteAddress: '192.168.5.22', payload: { pairToken: lanPairToken! },
+  });
+  expect(qrRes.statusCode).toBe(200);
+});

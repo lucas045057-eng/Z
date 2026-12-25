@@ -67,3 +67,34 @@ it('rechecks status and removes private views when an API session expires', asyn
   await waitFor(() => expect(screen.queryByText('我的动态')).toBeNull());
   expect(await screen.findByLabelText(/6 位 PIN/)).toBeVisible();
 });
+
+it('shows rate-limit feedback on 429 PIN submit and still allows unlocking afterwards', async () => {
+  const rateLimited = Response.json({ error: '尝试次数过多，请 60 秒后再试', code: 'LOGIN_RATE_LIMITED' }, { status: 429 });
+  const fetch = responses(Response.json(locked), rateLimited, Response.json(unlocked));
+  const user = userEvent.setup();
+  const pin = await screen.findByLabelText(/6 位 PIN/);
+  await user.type(pin, '123456');
+  await user.click(screen.getByRole('button', { name: '解锁' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('尝试次数过多，请 60 秒后再试');
+  expect(pin).toHaveAccessibleDescription('尝试次数过多，请 60 秒后再试');
+  expect(screen.queryByText('我的动态')).toBeNull();
+  await user.clear(pin);
+  await user.type(pin, '012345');
+  await user.click(screen.getByRole('button', { name: '解锁' }));
+  expect(await screen.findByText('我的动态')).toBeVisible();
+  expect(fetch).toHaveBeenLastCalledWith('/api/auth/login', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ pin: '012345' }),
+  }));
+});
+
+it('shows rate-limit feedback instead of expired-code copy when pairing returns 429', async () => {
+  history.replaceState(null, '', '/#pairToken=abc');
+  const rateLimited = Response.json({ error: '尝试次数过多，请 60 秒后再试', code: 'LOGIN_RATE_LIMITED' }, { status: 429 });
+  responses(rateLimited, Response.json(locked));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('尝试次数过多，请 60 秒后再试');
+  expect(alert).not.toHaveTextContent('配对码已失效');
+  expect(screen.getByLabelText(/6 位 PIN/)).toHaveAccessibleDescription('尝试次数过多，请 60 秒后再试');
+  expect(location.hash).toBe('');
+  expect(screen.queryByText('我的动态')).toBeNull();
+});

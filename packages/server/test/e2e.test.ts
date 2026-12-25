@@ -381,7 +381,7 @@ it('enforces LAN access on real sockets before login, after pairing and after di
   expect(await api('/api/feed')).toMatchObject({ items: [] });
 });
 
-it('rejects DNS rebinding and cross-origin loopback requests on real sockets', async () => {
+it('rejects DNS rebinding and cross-origin loopback requests and rate-limits LAN PIN brute force on real sockets', async () => {
   const port = Number(new URL(server.origin).port);
 
   const rebindSocket = connect({ host: '127.0.0.1', port, timeout: 5000 });
@@ -401,4 +401,31 @@ it('rejects DNS rebinding and cross-origin loopback requests on real sockets', a
   });
   expect(crossOrigin.status).toBe(403);
   expect(await crossOrigin.json()).toMatchObject({ code: 'forbidden_origin' });
+
+  const ips = Object.values(networkInterfaces()).flatMap(list => list ?? [])
+    .filter(addr => addr.family === 'IPv4' && !addr.internal);
+  const ip = ips.find(addr => /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(addr.address)) ?? ips[0];
+  if (!ip) throw new Error('A non-loopback IPv4 interface is required for the LAN test');
+  const lanOrigin = 'http://' + ip.address + ':' + port;
+
+  const enabled = await api<AppSettingsPublic>('/api/settings/lan', { body: { enabled: true } });
+  const wrongPin = enabled.lanPinPlain === '123456' ? '234567' : '123456';
+  for (let i = 0; i < 5; i++) {
+    await request('/api/auth/login', { origin: lanOrigin, body: { pin: wrongPin }, status: 401 });
+  }
+  const rateLimited = await request('/api/auth/login', {
+    origin: lanOrigin,
+    body: { pin: enabled.lanPinPlain },
+    status: 429,
+  });
+  expect(Number(rateLimited.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  expect(await rateLimited.json()).toMatchObject({ code: 'LOGIN_RATE_LIMITED' });
+
+  const reset = await api<AppSettingsPublic>('/api/settings/lan/reset-pin', { method: 'POST' });
+  const recovered = await request('/api/auth/login', {
+    origin: lanOrigin,
+    body: { pin: reset.lanPinPlain },
+    status: 200,
+  });
+  expect(await recovered.json()).toMatchObject({ authenticated: true, isLoopback: false });
 });

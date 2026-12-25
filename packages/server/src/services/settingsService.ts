@@ -5,6 +5,7 @@ import { HumanProfileSchema, type AppSettingsPublic, type AuthStatus, type Human
 import { transaction } from '../db/database.js';
 import { hashPin, hashToken, newPin, randomSecret, signSession, verifyPin, verifySession, verifyToken } from '../utils/crypto.js';
 import { HttpError } from '../utils/errors.js';
+import { LoginRateLimiter, type LoginRateLimiterOptions } from '../utils/loginRateLimiter.js';
 import type { SseHub } from './sseHub.js';
 
 function lanIp(): string | undefined {
@@ -25,7 +26,15 @@ interface Settings {
 }
 
 export class SettingsService {
-  constructor(private readonly db: DatabaseSync, private readonly sse: SseHub) {}
+  private readonly loginLimiter: LoginRateLimiter;
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly sse: SseHub,
+    loginRateLimit?: LoginRateLimiterOptions,
+  ) {
+    this.loginLimiter = new LoginRateLimiter(loginRateLimit);
+  }
 
   async initialize(port: number) {
     if (!this.db.prepare("SELECT 1 FROM app_settings WHERE key='session_secret'").get()) {
@@ -82,6 +91,7 @@ export class SettingsService {
 
   setLanEnabled(enabled: boolean) {
     this.set('lan_enabled', enabled);
+    if (!enabled) this.loginLimiter.resetAll();
     this.notify();
   }
 
@@ -90,6 +100,7 @@ export class SettingsService {
     while (pin === this.read('lan_pin_plain')) pin = newPin();
     const hash = await hashPin(pin);
     transaction(this.db, () => this.replaceCredentials(pin, hash));
+    this.loginLimiter.resetAll();
     this.sse.close();
   }
 
@@ -103,13 +114,30 @@ export class SettingsService {
     return { isLoopback, lanEnabled, authenticated, requiresPin: lanEnabled && !authenticated };
   }
 
-  async login(input: { pin: string } | { pairToken: string }) {
-    const secret = this.read('session_secret');
-    const valid = 'pin' in input
-      ? await verifyPin(input.pin, this.read('lan_pin_hash'))
-      : verifyToken(input.pairToken, hashToken(this.read('lan_pair_token')));
-    if (!valid || secret !== this.read('session_secret')) throw new HttpError(401, 'PIN 或配对令牌无效');
-    return signSession(secret);
+  async login(input: { pin: string } | { pairToken: string }, clientKey = 'unknown') {
+    const attempt = this.loginLimiter.begin(clientKey, 'pin' in input ? 'pin' : 'pairToken');
+    if (!attempt.allowed) {
+      throw new HttpError(
+        429,
+        `尝试次数过多，请 ${attempt.retryAfterSeconds} 秒后再试`,
+        'LOGIN_RATE_LIMITED',
+        { 'Retry-After': String(attempt.retryAfterSeconds) },
+      );
+    }
+    let succeeded = false;
+    try {
+      const secret = this.read('session_secret');
+      const valid = 'pin' in input
+        ? await verifyPin(input.pin, this.read('lan_pin_hash'))
+        : verifyToken(input.pairToken, hashToken(this.read('lan_pair_token')));
+      if (!valid || secret !== this.read('session_secret')) {
+        throw new HttpError(401, 'PIN 或配对令牌无效');
+      }
+      succeeded = true;
+      return signSession(secret);
+    } finally {
+      attempt.finish(succeeded);
+    }
   }
 
   async qr(): Promise<LanStatus> {

@@ -6,18 +6,20 @@ import { Brand } from './ui';
 
 async function bootstrap() {
   const pairToken = new URLSearchParams(location.hash.slice(1)).get('pairToken');
-  let expired = false;
+  let pairMessage = '';
   if (pairToken !== null) {
     try {
       await post('/api/auth/login', { pairToken });
-    } catch {
-      expired = true;
+    } catch (error) {
+      pairMessage = error instanceof ApiError && error.status === 429
+        ? errorText(error)
+        : '配对码已失效，请输入电脑上显示的 PIN。';
     } finally {
       history.replaceState(history.state, '', location.pathname + location.search);
     }
   }
   const status = await api<AuthStatus>('/api/auth/status');
-  return { status, expired };
+  return { status, pairMessage };
 }
 
 export function AuthGate({ children }: { children: (status: AuthStatus) => ReactNode }) {
@@ -33,10 +35,10 @@ export function AuthGate({ children }: { children: (status: AuthStatus) => React
       setMessage('');
       // StrictMode can replay this effect while the one-time login request is pending.
       const request = pending.current ??= bootstrap();
-      request.then(({ status, expired }) => {
+      request.then(({ status, pairMessage }) => {
         if (disposed) return;
         setStatus(status);
-        if (expired && status.requiresPin) setMessage('配对码已失效，请输入电脑上显示的 PIN。');
+        if (pairMessage && status.requiresPin) setMessage(pairMessage);
       }).catch(error => {
         if (disposed) return;
         // A failed reconnect probe alone must not unmount drafts or cancel the SSE retry.
