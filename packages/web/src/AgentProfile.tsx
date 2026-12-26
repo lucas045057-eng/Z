@@ -1,10 +1,11 @@
-import type { AdapterConfig, Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill, UpdateAgentInput } from '@z/shared';
+import type { Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill } from '@z/shared';
 import { useRef, useState, type ReactNode } from 'react';
 import { FileText, Folder, GitBranch, MessageCircle, MessageSquarePlus, Pencil, ShieldQuestion, Sparkles, Square } from 'lucide-react';
 import { AgentAutonomousStatus } from './AgentAutonomousStatus';
 import { AgentConversation } from './AgentConversation';
 import { AgentForm } from './AgentForm';
 import { AgentProfileEditor } from './AgentIdentity';
+import { modelConfigPatch } from './ModelPicker';
 import { chatHref, Link, postHref } from './navigation';
 import { isLiveRun } from './realtime';
 import { WorktreeCard } from './WorktreeCard';
@@ -116,18 +117,6 @@ function ProfileHeader({ agent, agents, skills = [], onAgent, runs, metrics }: O
   </header>;
 }
 
-function configPatch(agent: Agent, next?: AdapterConfig): UpdateAgentInput['adapterConfig'] {
-  // Compare with the latest SSE state. An omitted field keeps its stored value, null clears it.
-  if (!next) return undefined;
-  const current = agent.adapterConfig;
-  return {
-    providerId: next.providerId, wslDistro: next.wslDistro,
-    ...(current.model !== next.model && { model: next.model ?? null }),
-    ...(current.reasoningEffort !== next.reasoningEffort && { reasoningEffort: next.reasoningEffort ?? null }),
-    ...(current.serviceTier !== next.serviceTier && { serviceTier: next.serviceTier ?? null }),
-  };
-}
-
 function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus, autonomousRevision }:
   Omit<ProfileProps, 'children' | 'metrics'>) {
   const path = '/api/agents/' + encodeURIComponent(agent.id);
@@ -157,7 +146,7 @@ function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus,
     <section className="card agent-panel agent-stack">
       <h2>基本设置</h2>
       <AgentForm initial={agent} agents={agents} skills={skills} onSave={async ({ adapterType, adapterConfig, ...settings }) => {
-        onAgent(await patch<Agent>(path, { ...settings, adapterConfig: configPatch(agent, adapterConfig) }));
+        onAgent(await patch<Agent>(path, { ...settings, adapterConfig: modelConfigPatch(agent, adapterConfig) }));
       }} />
     </section>
     {agent.worktreeEnabled && <WorktreeCard key={agent.workspacePath + ':' + agent.worktreeBranch}

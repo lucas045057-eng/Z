@@ -1,11 +1,11 @@
-import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
-  EvidenceBundleSchema, type Agent, type AgentRun, type ChatDetail, type ChatSummary,
-  type ConversationTurn, type SendDirectMessageResult, type Skill, type SseEvent,
+  EvidenceBundleSchema, inferProviderId, type Agent, type AgentRun, type ChatDetail, type ChatSummary,
+  type ConversationTurn, type ProviderId, type SendDirectMessageResult, type Skill, type SseEvent,
 } from '@z/shared';
 import { ChevronDown, ChevronLeft, MessageCirclePlus, Search, Send, Square, UserRound, X } from 'lucide-react';
 import { agentNameMatcher } from './agentNames';
-import { errorText, post } from './api';
+import { errorText, patch, post } from './api';
 import { ApprovalCard } from './ApprovalCard';
 import { Attachments } from './Attachments';
 import { BookmarkButton } from './BookmarkButton';
@@ -13,13 +13,15 @@ import { useComposerFiles, useComposerPicker } from './composerFields';
 import { EmptyState } from './EmptyState';
 import { Evidence } from './Evidence';
 import { Markdown } from './Markdown';
+import { hasModelChanges, modelConfigPatch, ModelPicker, validateModelField, type ModelFields } from './ModelPicker';
 import { NewChatDialog } from './NewChatDialog';
 import { chatHref, Link } from './navigation';
 import { isLiveRun } from './realtime';
-import { agentToolLabel, CopyButton, LiveAvatar, Status } from './ui';
+import { agentToolLabel, CopyButton, LiveAvatar, Modal, ModalExit, Status } from './ui';
 import { useCardAction } from './useCardAction';
 import { pruneChatDrafts, useChatDraft } from './useChatDraft';
 import { useSeen } from './useSeen';
+import './agents.css';
 import './moment.css';
 import './chat.css';
 
@@ -43,11 +45,15 @@ function Timestamp({ iso }: { iso: string }) {
   return <time dateTime={iso} title={date.toLocaleString('zh-CN')}>{label}</time>;
 }
 
-function Model({ agent, compact }: { agent: Agent; compact?: boolean }) {
+function modelLabel(agent: Agent, compact?: boolean): string {
   const { model, reasoningEffort, serviceTier } = agent.adapterConfig;
   const tier = serviceTier && (serviceTier === 'fast' ? '极速' : '标准');
-  const label = [agentToolLabel(agent), model, !compact && reasoningEffort, !compact && tier]
+  return [agentToolLabel(agent), model, !compact && reasoningEffort, !compact && tier]
     .filter(Boolean).join(' · ');
+}
+
+function Model({ agent, compact }: { agent: Agent; compact?: boolean }) {
+  const label = modelLabel(agent, compact);
   return <span className="chat-model truncate" title={label}>{label}</span>;
 }
 
@@ -118,8 +124,75 @@ function ChatList({ agentId, chats, onNew }: Pick<ChatPageProps, 'agentId' | 'ch
   </nav>;
 }
 
+function ChatModelModal({ agent, providerId, activeRuns, onEvent, onClose }: {
+  agent: Agent; providerId: ProviderId; activeRuns: AgentRun[]; onEvent: OnEvent; onClose: () => void;
+}) {
+  const [draft, setDraft] = useState<ModelFields>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const value: ModelFields = {
+    model: agent.adapterConfig.model,
+    reasoningEffort: agent.adapterConfig.reasoningEffort,
+    serviceTier: agent.adapterConfig.serviceTier,
+    ...draft,
+  };
+  const normalizedModel = value.model === undefined ? undefined : value.model.trim();
+  const nextFields: ModelFields = { ...value, model: normalizedModel };
+  const dirty = hasModelChanges(agent, nextFields);
+  const acpModelChanged = agent.adapterType === 'acp' && normalizedModel !== agent.adapterConfig.model;
+  const blockedByRun = acpModelChanged && activeRuns.some(isLiveRun);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || !dirty || blockedByRun) return;
+    const invalid = validateModelField(normalizedModel);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    const adapterConfig = modelConfigPatch(agent, { providerId, wslDistro: agent.adapterConfig.wslDistro, ...nextFields });
+    setSaving(true);
+    setError('');
+    try {
+      const updated = await patch<Agent>('/api/agents/' + encodeURIComponent(agent.id), { adapterConfig });
+      onEvent({ type: 'agent.updated', data: updated });
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+      setSaving(false);
+    }
+  }
+
+  return <Modal title={'切换模型 · ' + agent.displayName} onClose={onClose} busy={saving} unsaved={dirty}>
+    <form className="agent-form chat-model-modal" onSubmit={save} noValidate>
+      <fieldset disabled={saving}>
+        <ModelPicker providerId={providerId} wslDistro={agent.adapterConfig.wslDistro} value={value} onChange={changes => {
+          setDraft(current => ({ ...current, ...changes }));
+          setError('');
+        }} />
+      </fieldset>
+      {blockedByRun
+        ? <p role="status" className="agent-warning">当前有运行中任务，需等待完成或中止后再切换此工具的模型。</p>
+        : acpModelChanged
+          ? <p className="muted">切换模型将重启该工具进程并开启新底层会话，私聊记录会保留。</p>
+          : <p className="muted">保存后将从下一条消息起生效，不中断当前对话。</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      <div className="flex items-center justify-end gap-3">
+        <ModalExit className="btn" onExit={onClose}>取消</ModalExit>
+        <button type="submit" className="btn primary" disabled={saving || !dirty || blockedByRun}>
+          {saving ? '保存中…' : '保存模型'}
+        </button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 function ChatHeader({ agent, activeRuns, onEvent }: Pick<ChatDetail, 'agent' | 'activeRuns'> & { onEvent: OnEvent }) {
   const { pending, error, execute } = useCardAction();
+  const [pickingModel, setPickingModel] = useState(false);
+  const providerId = inferProviderId(agent);
+  const canPickModel = providerId && agent.lifecycleStatus !== 'archived';
+  const label = modelLabel(agent);
   const run = activeRuns.find(item => item.status !== 'queued' && isLiveRun(item)) ?? activeRuns.find(isLiveRun);
   return <header className="chat-header">
     <div className="chat-actions">
@@ -134,10 +207,21 @@ function ChatHeader({ agent, activeRuns, onEvent }: Pick<ChatDetail, 'agent' | '
       <LiveAvatar avatar={agent.avatar} status={agent.runtimeStatus} size={42} />
       <div>
         <div className="chat-line"><h2 className="truncate">{agent.displayName}</h2><Status status={agent.runtimeStatus} /></div>
-        <div className="chat-line"><span className="muted truncate">@{agent.handle}</span><Model agent={agent} /></div>
+        <div className="chat-line">
+          <span className="muted truncate">@{agent.handle}</span>
+          {canPickModel
+            ? <button type="button" className="chat-model chat-model-btn" aria-haspopup="dialog"
+                aria-label={'切换模型：' + label} title={label + '（点击切换模型）'} onClick={() => setPickingModel(true)}>
+                <span className="truncate">{label}</span>
+                <ChevronDown size={12} aria-hidden="true" />
+              </button>
+            : <Model agent={agent} />}
+        </div>
       </div>
     </div>
     {error && <p role="alert" className="error">{error}</p>}
+    {pickingModel && canPickModel && <ChatModelModal agent={agent} providerId={providerId} activeRuns={activeRuns}
+      onEvent={onEvent} onClose={() => setPickingModel(false)} />}
   </header>;
 }
 

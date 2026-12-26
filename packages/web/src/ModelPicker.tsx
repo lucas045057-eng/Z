@@ -1,13 +1,37 @@
 import { useEffect, useState } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import {
-  ModelCatalogSchema, providerReasoningEfforts, type ModelCatalog, type ModelOption, type ProviderId, type PublicAdapterConfig,
-  type ReasoningEffort, type ServiceTier,
+  ModelCatalogSchema, ModelNameSchema, providerReasoningEfforts, type AdapterConfig, type Agent, type ModelCatalog,
+  type ModelOption, type ProviderId, type PublicAdapterConfig, type ReasoningEffort, type ServiceTier, type UpdateAgentInput,
 } from '@z/shared';
 import { api } from './api';
 import { getModelsCache, getModelsVersion, modelsCacheKey, setModelsCache } from './providerCache';
 
 export type ModelFields = Pick<PublicAdapterConfig, 'model' | 'reasoningEffort' | 'serviceTier'>;
+
+export function modelConfigPatch(agent: Agent, next?: Pick<AdapterConfig,
+  'providerId' | 'wslDistro' | 'model' | 'reasoningEffort' | 'serviceTier'>): UpdateAgentInput['adapterConfig'] {
+  if (!next) return undefined;
+  const current = agent.adapterConfig;
+  return {
+    providerId: next.providerId,
+    wslDistro: next.wslDistro,
+    ...(current.model !== next.model && { model: next.model ?? null }),
+    ...(current.reasoningEffort !== next.reasoningEffort && { reasoningEffort: next.reasoningEffort ?? null }),
+    ...(current.serviceTier !== next.serviceTier && { serviceTier: next.serviceTier ?? null }),
+  };
+}
+
+export function hasModelChanges(agent: Agent, next: ModelFields): boolean {
+  const current = agent.adapterConfig;
+  return current.model !== next.model || current.reasoningEffort !== next.reasoningEffort
+    || current.serviceTier !== next.serviceTier;
+}
+
+export function validateModelField(model?: string): string | undefined {
+  if (model === undefined || ModelNameSchema.safeParse(model).success) return undefined;
+  return '模型名称无效，请填写 1 至 200 个字符，不能以短横线开头。';
+}
 
 interface PickerProps {
   providerId: ProviderId;
