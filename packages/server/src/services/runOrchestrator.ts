@@ -48,6 +48,7 @@ export class RunOrchestrator {
     private readonly approvals: ApprovalService, private readonly sse: SseHub, private readonly mcp: McpServer,
     private readonly adapters: Record<AdapterType, AgentAdapter>, private readonly uploadsRoot: string,
     private readonly worktrees: WorktreeService, private readonly skills: SkillService,
+    private readonly onUserActivity?: (agentId: string) => void,
   ) {}
 
   start() {
@@ -67,6 +68,11 @@ export class RunOrchestrator {
     this.wake();
   }
 
+  isBusy(agentId: string): boolean {
+    return this.active.has(agentId) || this.rollovers.has(agentId) ||
+      Boolean(this.db.prepare("SELECT 1 FROM agent_runs WHERE agent_id=? AND status IN ('queued','running') LIMIT 1").get(agentId));
+  }
+
   enqueueRun(input: QueuedRunInput): AgentRun {
     this.agents.requireTriggerable(input.agentId);
     const run = insertQueuedRun(this.db, input);
@@ -75,6 +81,7 @@ export class RunOrchestrator {
   }
 
   notifyQueued(run: AgentRun) {
+    this.onUserActivity?.(run.agentId);
     this.sse.broadcast({ type: 'run.status', data: run });
     this.wake();
   }
@@ -111,6 +118,7 @@ export class RunOrchestrator {
       return runFromRow(row);
     });
     if (!run) return;
+    this.onUserActivity?.(agentId);
     const controller = new AbortController();
     const done = Promise.resolve().then(() => this.execute(run, controller.signal)).finally(() => {
       this.active.delete(agentId);
@@ -365,6 +373,7 @@ export class RunOrchestrator {
     }
     if (this.db.prepare(`SELECT 1 FROM agent_runs WHERE agent_id=? AND status='queued'
       AND trigger_type='direct_message'`).get(id)) throw new HttpError(409, '私聊消息排队中，暂时无法切段');
+    this.onUserActivity?.(id);
     const turns = this.history(agent);
     const content = turns.length
       ? turns.slice(-12).map(t => t.role + '：' + t.content.replace(/\s+/g, ' ').trim().slice(0, 150)).join('\n')

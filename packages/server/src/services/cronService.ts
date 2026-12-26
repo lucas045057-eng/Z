@@ -61,7 +61,8 @@ export class CronService {
 
   private prompt(agent: Agent) {
     const last = agent.adapterConfig.lastSummary?.slice(0, 500) || this.db.prepare(`SELECT substr(body, 1, 500) AS excerpt
-      FROM posts WHERE author_agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(agent.id)?.excerpt;
+      FROM posts WHERE author_agent_id = ? AND source<>'autonomous'
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(agent.id)?.excerpt;
     return [
       agent.cronPrompt || '请汇报最新进展。',
       '上次更新摘要：' + (last || '暂无'),

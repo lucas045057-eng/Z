@@ -41,6 +41,7 @@ export class SettingsService {
     private readonly db: DatabaseSync,
     private readonly sse: SseHub,
     loginRateLimit?: LoginRateLimiterOptions,
+    private readonly onAutonomousChange?: () => void,
   ) {
     this.loginLimiter = new LoginRateLimiter(loginRateLimit);
   }
@@ -78,9 +79,10 @@ export class SettingsService {
     this.set('session_secret', randomSecret());
   }
 
-  private notify() {
+  private notify(autonomousChanged = false) {
     // A combined PATCH publishes one snapshot after both changes commit.
     if (this.db.isTransaction) return;
+    if (autonomousChanged) this.onAutonomousChange?.();
     this.sse.broadcast({ type: 'settings.updated', data: this.publicSettings(false) });
   }
 
@@ -116,7 +118,7 @@ export class SettingsService {
       throw new HttpError(400, '请填写搜索服务的 API Key');
     }
     this.set('autonomous_settings', next);
-    this.notify();
+    this.notify(true);
   }
 
   publicSettings(loopback: boolean): AppSettingsPublic {
@@ -133,7 +135,7 @@ export class SettingsService {
       if (patch.humanProfile) this.updateProfile(patch.humanProfile);
       if (patch.autonomous) this.updateAutonomousSettings(patch.autonomous, options);
     });
-    this.notify();
+    this.notify(patch.autonomous !== undefined);
   }
 
   updateProfile(patch: Partial<HumanProfile>) {

@@ -23,6 +23,7 @@ import { databasePath } from './db/path.js';
 import { lanSwitch } from './listener.js';
 import { McpServer } from './mcp/server.js';
 import { AgentService, parseAgentCreate } from './services/agentService.js';
+import { AutonomousService, type AutonomousServiceOptions } from './services/autonomousService.js';
 import { BookmarkService } from './services/bookmarkService.js';
 import { ListService } from './services/listService.js';
 import { NotificationService } from './services/notificationService.js';
@@ -56,6 +57,8 @@ export interface AppOptions {
   dispatchHook?: DispatchHook;
   heartbeatMs?: number;
   enableCron?: boolean;
+  enableAutonomous?: boolean;
+  autonomousOptions?: AutonomousServiceOptions;
   deferStart?: boolean;
   adapters?: Partial<Record<AdapterType, AgentAdapter>>;
   cliHome?: string;
@@ -95,17 +98,19 @@ export async function createApp(options: AppOptions = {}) {
   const db = openDatabase(options.dbPath ?? databasePath(dataDir));
   const app = Fastify({ trustProxy: false, exposeHeadRoutes: false });
   const sse = new SseHub(options.heartbeatMs);
-  const settings = new SettingsService(db, sse, options.loginRateLimit);
+  const settings = new SettingsService(db, sse, options.loginRateLimit, () => autonomous.onSettingsChanged());
   const providers = new ProviderRegistry({ home: options.cliHome, ...options.providerOptions });
   const acp: AgentAdapter = options.adapters?.acp ?? new AcpAdapter();
   const releaseWorkspace = (id: string) => acp.disposeAgent?.(id);
   const agents = new AgentService(db, sse, agent => {
     cron.rebuild(agent);
+    autonomous.onAgentChanged(agent);
     if (agent.lifecycleStatus === 'archived' && agent.adapterType === 'acp') void orchestrator.stopAgent(agent.id);
   }, id => { void releaseWorkspace(id); });
   const skills = new SkillService(db, sse, ids => agents.notifySkillsChanged(ids));
   const worktrees = new WorktreeService(db, agents, dataDir, releaseWorkspace);
   const feed = new FeedService(db, agents, sse, event => {
+    autonomous.preempt(event.run.agentId);
     orchestrator.wake();
     return options.dispatchHook?.(event);
   });
@@ -114,13 +119,17 @@ export async function createApp(options: AppOptions = {}) {
   const search = new SearchService(db);
   const approvals = new ApprovalService(db, agents, sse, run => orchestrator.notifyQueued(run));
   const mcp = new McpServer(db, feed, approvals, sse, () => 'http://127.0.0.1:' + settings.port + '/mcp');
-  const orchestrator = new RunOrchestrator(db, agents, feed, approvals, sse, mcp, {
+  const adapters: Record<AdapterType, AgentAdapter> = {
     claude_code: new ClaudeCodeAdapter({ tempDir: dataDir }),
     codex_cli: new CodexCliAdapter(),
     pi_rpc: new PiRpcAdapter({ tempDir: dataDir }),
     acp,
     ...options.adapters,
-  }, uploadsRoot, worktrees, skills);
+  };
+  const orchestrator = new RunOrchestrator(db, agents, feed, approvals, sse, mcp, adapters,
+    uploadsRoot, worktrees, skills, agentId => autonomous.preempt(agentId));
+  const autonomous = new AutonomousService(db, agents, settings, feed, adapters, sse, dataDir,
+    agentId => orchestrator.isBusy(agentId), options.autonomousOptions);
   const cron = new CronService(db, agents, orchestrator);
   const chat = new ChatService(db, agents, sse, orchestrator, options.dispatchHook);
   const lists = new ListService(db, sse);
@@ -128,13 +137,14 @@ export async function createApp(options: AppOptions = {}) {
   const bookmarks = new BookmarkService(db, agents, sse);
   const notifications = new NotificationService(db, agents, sse);
   const services = { lists, todos, bookmarks, notifications, agents, skills, worktrees, feed, chat, uploads,
-    settings, search, sse, orchestrator, approvals, cron, mcp };
+    settings, search, sse, orchestrator, approvals, cron, autonomous, mcp };
   const setLanEnabled = lanSwitch(app.server, settings, sse);
   let started = false;
   const startRuntime = () => {
     if (started) return;
     orchestrator.start();
     if (options.enableCron) cron.start();
+    if (options.enableAutonomous) autonomous.start();
     if (options.dbPath !== ':memory:') void providers.listProviders().catch(() => {});
     started = true;
   };
@@ -142,6 +152,7 @@ export async function createApp(options: AppOptions = {}) {
   app.addHook('preClose', async () => {
     providers.close();
     cron.stop();
+    await autonomous.stop();
     sse.close();
     await orchestrator.close();
   });
@@ -251,6 +262,9 @@ export async function createApp(options: AppOptions = {}) {
   app.post<ById>('/api/agents/:id/lifecycle', async req => agents.setLifecycle(req.params.id, lifecycle.parse(req.body)));
   app.get<ById>('/api/agents/:id/turns', async req => agents.turns(req.params.id));
   app.get<ById>('/api/agents/:id/runs', async req => agents.runs(req.params.id));
+  app.get<ById>('/api/agents/:id/autonomous/status', async req => autonomous.status(req.params.id));
+  app.post<ById>('/api/agents/:id/autonomous/run', async (req, reply) =>
+    reply.code(202).send(await autonomous.triggerManual(req.params.id)));
 
   app.get('/api/skills', async () => skills.list());
   app.post('/api/skills/inspect-path', async req => skills.inspectPath(InspectSkillPathInputSchema.parse(req.body).path));

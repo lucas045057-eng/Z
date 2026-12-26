@@ -4,7 +4,7 @@ import { listenHost } from './listener.js';
 
 const port = Number(process.env.PORT || 4310);
 const server = await createApp({
-  port, dataDir: configuredDataDir, enableCron: true, deferStart: true,
+  port, dataDir: configuredDataDir, enableCron: true, enableAutonomous: true, deferStart: true,
 });
 const host = listenHost(server.services.settings.lanEnabled);
 try {
