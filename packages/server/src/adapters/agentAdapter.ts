@@ -50,7 +50,9 @@ export interface AdapterRunResult {
 export interface IsolatedRunRequest {
   agent: Pick<Agent, 'id' | 'displayName' | 'adapterType' | 'adapterConfig'>;
   prompt: string;
-  /** Always a freshly created empty temp directory owned by the caller. */
+  /** Omitted modes retain the strict, read-only policy for isolated callers. */
+  permissionMode?: PermissionMode;
+  /** Caller-selected workspace or temporary directory. Never remove it in an adapter. */
   cwd: string;
   signal: AbortSignal;
 }

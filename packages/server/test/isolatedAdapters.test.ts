@@ -30,14 +30,30 @@ function peer(code: string) {
 }
 const recorded = () => JSON.parse(readFileSync(capture, 'utf8'));
 const env = { ...process.env, Z_MCP_TOKEN: 'PRIVATE' };
-it('runs ephemeral read-only Codex with raw stdin and stops on abort', async () => {
-  peer('process.stdin.on("data", input=>{save({input:String(input)});send({type:"item.completed",item:{type:"agent_message",text:"ok"}})})');
+
+it.each([
+  [undefined, 'read-only', ['--ignore-rules']],
+  ['safe_approval', 'read-only', ['--ignore-rules']],
+  ['trust_workspace', 'workspace-write', []],
+  ['full_access', 'danger-full-access', []],
+] as const)('uses ephemeral Codex with raw stdin for %s', async (permissionMode, sandbox, rules) => {
+  peer(`process.stdin.on('data', input=>{
+    save({input:String(input)});
+    send({type:'thread.started',thread_id:'ephemeral'});
+    send({type:'item.completed',item:{type:'agent_message',text:'ok'}});
+  })`);
+  const input = { ...request('codex_cli'), permissionMode };
+  expect(await new CodexCliAdapter({ executable, env }).runIsolated(input)).toEqual({ replyText: 'ok' });
+  const data = recorded();
+  expect(data).toMatchObject({ cwd: input.cwd, input: input.prompt });
+  expect(data.args).toEqual(['exec', '-c', 'model="example"', '-c', 'model_reasoning_effort="high"',
+    '--ephemeral', ...rules, '-s', sandbox, '-C', input.cwd, '--json', '--skip-git-repo-check', '-']);
+  expect(data.token).toBeUndefined();
+  expect(input.onSessionRef).not.toHaveBeenCalled();
+});
+
+it('stops ephemeral Codex on abort', async () => {
   const adapter = new CodexCliAdapter({ executable, env });
-  const input = request('codex_cli');
-  expect(await adapter.runIsolated(input)).toEqual({ replyText: 'ok' });
-  expect(recorded()).toMatchObject({ cwd: input.cwd, input: input.prompt, args: ['exec', '-c', 'model="example"', '-c',
-    'model_reasoning_effort="high"', '--ephemeral', '--ignore-rules', '-s', 'read-only', '-C', input.cwd, '--json', '--skip-git-repo-check', '-'] });
-  expect(recorded().token).toBeUndefined();
   peer('save({waiting:true});setInterval(()=>{},1000)');
   const controller = new AbortController();
   const pending = adapter.runIsolated(request('codex_cli', controller.signal));
@@ -45,32 +61,55 @@ it('runs ephemeral read-only Codex with raw stdin and stops on abort', async () 
   controller.abort();
   await expect(pending).rejects.toThrow(/abort/i);
 });
-it('disables Claude tools and removes the strict empty config', async () => {
-  peer('process.stdin.on("data",input=>{const config=args[args.indexOf("--mcp-config")+1];save({input:String(input),config,json:JSON.parse(fs.readFileSync(config))});send({type:"result",result:"ok"})})');
-  const input = request('claude_code');
+
+it.each([
+  [undefined, 'plan', ['--tools', '']],
+  ['safe_approval', 'plan', ['--tools', '']],
+  ['trust_workspace', 'acceptEdits', ['--allowedTools', 'Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch']],
+  ['full_access', 'bypassPermissions', []],
+] as const)('runs isolated Claude without session persistence for %s', async (permissionMode, mode, tools) => {
+  peer(`process.stdin.on('data',input=>{
+    const config=args.includes('--mcp-config') ? args[args.indexOf('--mcp-config')+1] : undefined;
+    save({input:String(input),config,json:config && JSON.parse(fs.readFileSync(config))});
+    send({type:'result',result:'ok',session_id:'ephemeral'});
+  })`);
+  const input = { ...request('claude_code'), permissionMode };
   expect(await new ClaudeCodeAdapter({ executable, env, tempDir: root }).runIsolated(input)).toEqual({ replyText: 'ok' });
   const data = recorded();
-  expect(data.input).toBe(input.prompt);
-  expect(data.json).toEqual({ mcpServers: {} });
-  expect(data.args.slice(data.args.indexOf('--tools'), data.args.indexOf('--tools') + 2)).toEqual(['--tools', '']);
-  expect(data.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--no-session-persistence', 'plan']));
-  expect(JSON.stringify(data)).not.toMatch(/PRIVATE|--resume|--session-id/);
-  expect(existsSync(data.config)).toBe(false);
+  expect(data).toMatchObject({ cwd: input.cwd, input: input.prompt });
+  expect(data.args).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode, ...tools,
+    '--no-session-persistence', ...(mode === 'bypassPermissions' ? [] : ['--strict-mcp-config', '--mcp-config', data.config]),
+    '--model', 'example', '--effort', 'high']);
+  if (mode !== 'bypassPermissions') {
+    expect(data.json).toEqual({ mcpServers: {} });
+    expect(existsSync(data.config)).toBe(false);
+  }
+  expect(data.token).toBeUndefined();
+  expect(input.onSessionRef).not.toHaveBeenCalled();
 });
-it('accepts null Pi state without publishing an identity', async () => {
+
+const noPiTools = ['--no-tools', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-context-files'];
+it.each([
+  [undefined, '--no-approve', noPiTools],
+  ['safe_approval', '--no-approve', noPiTools],
+  ['trust_workspace', '--no-approve', []],
+  ['full_access', '--approve', []],
+] as const)('accepts null Pi state without publishing an identity for %s', async (permissionMode, approval, tools) => {
   peer(`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
     const msg=JSON.parse(line);
     if(msg.type==='get_state') return send({type:'response',command:'get_state',success:true,data:{sessionFile:null,sessionId:null}});
     save({msg});send({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'ok'}]}});send({type:'agent_settled'});
   })`);
-  const input = request('pi_rpc');
+  const input = { ...request('pi_rpc'), permissionMode };
   expect(await new PiRpcAdapter({ executable, env }).runIsolated(input)).toEqual({ replyText: 'ok' });
-  expect(recorded().msg).toEqual({ type: 'prompt', message: input.prompt });
-  expect(recorded().args).toEqual(expect.arrayContaining(['--no-session', '--no-tools', '--no-extensions', '--no-mcp',
-    '--no-skills', '--no-prompt-templates', '--no-context-files', '--model', 'example', '--thinking', 'high']));
-  expect(JSON.stringify(recorded())).not.toMatch(/PRIVATE|--session|--append-system-prompt/);
+  const data = recorded();
+  expect(data.cwd).toBe(input.cwd);
+  expect(data.msg).toEqual({ type: 'prompt', message: input.prompt });
+  expect(data.args).toEqual(['--mode', 'rpc', approval, '--no-session', ...tools, '--model', 'example', '--thinking', 'high']);
+  expect(data.token).toBeUndefined();
   expect(input.onSessionRef).not.toHaveBeenCalled();
 });
+
 it('denies peer requests, stops only the ephemeral ACP child, and preserves work across abort', async () => {
   peer(`const trace=[], replies=[];
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{

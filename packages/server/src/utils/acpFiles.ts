@@ -4,16 +4,24 @@ import { open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ReadTextFileRequest, WriteTextFileRequest } from '@agentclientprotocol/sdk';
 
-const denied = () => new Error('ACP 只允许访问工作目录内的普通文件');
+const denied = () => new Error('ACP 只允许访问当前权限范围内的普通文件');
 
-function checkedFile(cwd: string, path: string) {
-  const base = resolve(cwd);
-  const rel = relative(base, resolve(base, path));
+interface FileOptions { allowOutsideWorkspace?: boolean }
+
+function checkedFile(cwd: string, path: string, { allowOutsideWorkspace }: FileOptions) {
+  // Exclude device namespaces, drive-relative paths, streams and NTFS aliases before resolving.
+  if (/\p{Cc}/u.test(path) || /^(?:[\\/]{2}[?.][\\/]|[a-z]:(?![\\/]))/i.test(path)) throw denied();
+  const names = path.replace(/^[a-z]:[\\/]/i, '').split(/[\\/]/);
+  if (names.some(p => p !== '.' && p !== '..'
+    && /:|[. ]$|^(?:con|nul|prn|aux|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(p))) throw denied();
+
+  const absolute = resolve(cwd, path);
+  // Full access changes the boundary only. Keep the same file identity and atomic write checks.
+  const base = allowOutsideWorkspace ? dirname(absolute) : resolve(cwd);
+  const rel = relative(base, absolute);
   if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw denied();
   if (!lstatSync(base).isDirectory()) throw denied();
   const parts = rel.split(sep);
-  // Reject NTFS streams, device names and trailing-dot aliases.
-  if (parts.some(p => /[:\0]|[. ]$|^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(p))) throw denied();
   const root = realpathSync.native(base);
   let parent = root;
   for (const part of parts.slice(0, -1)) {
@@ -32,13 +40,15 @@ function sameFile(a: BigIntStats | undefined, b: BigIntStats | undefined) {
   return a?.dev === b?.dev && a?.ino === b?.ino;
 }
 
-export async function readAcpFile(cwd: string, request: ReadTextFileRequest, signal: AbortSignal): Promise<{ content: string }> {
+export async function readAcpFile(
+  cwd: string, request: ReadTextFileRequest, signal: AbortSignal, options: FileOptions = {},
+): Promise<{ content: string }> {
   signal.throwIfAborted();
-  const { target, info } = checkedFile(cwd, request.path);
+  const { target, info } = checkedFile(cwd, request.path, options);
   const file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const actual = await file.stat({ bigint: true });
-    if (!sameFile(actual, info) || !sameFile(actual, checkedFile(cwd, request.path).info)) throw denied();
+    if (!sameFile(actual, info) || !sameFile(actual, checkedFile(cwd, request.path, options).info)) throw denied();
     const content = await file.readFile({ encoding: 'utf8', signal });
     if (request.line == null && request.limit == null) return { content };
     const start = Math.max(0, (request.line ?? 1) - 1);
@@ -49,17 +59,19 @@ export async function readAcpFile(cwd: string, request: ReadTextFileRequest, sig
   }
 }
 
-export async function writeAcpFile(cwd: string, request: WriteTextFileRequest, signal: AbortSignal): Promise<void> {
+export async function writeAcpFile(
+  cwd: string, request: WriteTextFileRequest, signal: AbortSignal, options: FileOptions = {},
+): Promise<void> {
   signal.throwIfAborted();
-  const { target, info } = checkedFile(cwd, request.path);
+  const { target, info } = checkedFile(cwd, request.path, options);
   const draft = join(dirname(request.path), '.z-' + randomUUID() + '.tmp');
-  const temp = checkedFile(cwd, draft).target;
+  const temp = checkedFile(cwd, draft, options).target;
   const file = await open(temp, 'wx', info ? 0o600 : 0o666);
   let staged: BigIntStats | undefined;
   try {
     try {
       staged = await file.stat({ bigint: true });
-      if (!sameFile(staged, checkedFile(cwd, draft).info)) throw denied();
+      if (!sameFile(staged, checkedFile(cwd, draft, options).info)) throw denied();
       await file.writeFile(request.content, { signal });
       if (info) await file.chmod(Number(info.mode & 0o777n));
       await file.sync();
@@ -69,9 +81,9 @@ export async function writeAcpFile(cwd: string, request: WriteTextFileRequest, s
 
     // Do not yield between checking the paths and publishing the completed file.
     signal.throwIfAborted();
-    const current = checkedFile(cwd, request.path).info;
+    const current = checkedFile(cwd, request.path, options).info;
     if (!sameFile(current, info) || current?.mtimeNs !== info?.mtimeNs
-      || !sameFile(staged, checkedFile(cwd, draft).info)) throw denied();
+      || !sameFile(staged, checkedFile(cwd, draft, options).info)) throw denied();
     if (info) renameSync(temp, target);
     else {
       // Unlike rename, link fails if another writer just claimed this name.
@@ -79,7 +91,7 @@ export async function writeAcpFile(cwd: string, request: WriteTextFileRequest, s
       unlinkSync(temp);
     }
   } catch (error) {
-    const pending = checkedFile(cwd, draft).info;
+    const pending = checkedFile(cwd, draft, options).info;
     if (pending && (!staged || sameFile(staged, pending))) unlinkSync(temp);
     throw error;
   }

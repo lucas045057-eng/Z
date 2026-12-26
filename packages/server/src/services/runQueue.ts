@@ -13,8 +13,12 @@ export type QueuedRunInput = Pick<AgentRun, 'agentId' | 'triggerType' | 'promptT
   & Partial<Pick<AgentRun, 'postId' | 'triggerCommentId' | 'permissionOverride'>>;
 
 const changing = new WeakMap<DatabaseSync, Set<string>>();
+export function isWorkspaceChanging(db: DatabaseSync, id: string): boolean {
+  return changing.get(db)?.has(id) ?? false;
+}
+
 export function assertWorkspaceAvailable(db: DatabaseSync, id: string) {
-  if (changing.get(db)?.has(id)) throw new HttpError(409, '正在切换 Worktree，请稍后重试');
+  if (isWorkspaceChanging(db, id)) throw new HttpError(409, '正在切换 Worktree，请稍后重试');
 }
 
 export async function withWorkspaceChange<T>(db: DatabaseSync, id: string, change: () => Promise<T>): Promise<T> {

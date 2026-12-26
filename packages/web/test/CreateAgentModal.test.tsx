@@ -266,7 +266,7 @@ it('以本地工具名创建，隐藏启动参数和密钥，校验自定义模�
   expect(screen.getByLabelText('头像')).toHaveValue('/icons/kimi_code.svg');
   expect(screen.queryByLabelText(/启动命令|启动参数|密钥|分类|接口地址/)).toBeNull();
   expect(screen.queryByText('本地历史会话')).toBeNull();
-  expect(screen.getByLabelText('执行权限')).toHaveValue('safe_approval');
+  expect(screen.getByLabelText('执行权限')).toHaveValue('full_access');
   change('执行权限', 'trust_workspace');
   expect(screen.getByText(/直接修改/)).toBeVisible();
   change('工作目录', 'E:/garden');
@@ -297,7 +297,7 @@ it('以本地工具名创建，隐藏启动参数和密钥，校验自定义模�
   expect(payload().adapterConfig).toEqual({ providerId: 'kimi_code', model: 'my-kimi' });
 });
 
-it('导入原生 Codex 会话时沿用原工作目录，提交会话 ID 和默认安全权限', async () => {
+it('导入原生 Codex 会话时沿用原工作目录，提交会话 ID 和默认完全访问权限', async () => {
   const { onCreated, onClose, created, payload } = openPicker([codex], [
     { id: 'thread-7', title: '讨论花园布局', cwd: 'E:/garden', updatedAt: '2026-04-09T01:00:00Z' },
   ]);
@@ -315,7 +315,7 @@ it('导入原生 Codex 会话时沿用原工作目录，提交会话 ID 和默�
   expect(onClose).toHaveBeenCalledOnce();
   expect(payload()).toMatchObject({
     adapterType: 'codex_cli', displayName: 'Codex', avatar: '/icons/codex.svg',
-    permissionMode: 'safe_approval', sessionRef: 'thread-7', workspacePath: 'E:/garden', worktreeEnabled: false,
+    permissionMode: 'full_access', sessionRef: 'thread-7', workspacePath: 'E:/garden', worktreeEnabled: false,
   });
   expect(payload().adapterConfig).toEqual({ providerId: 'codex' });
   expect(payload()).not.toHaveProperty('category');

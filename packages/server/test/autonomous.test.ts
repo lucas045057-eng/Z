@@ -9,7 +9,7 @@ import type { AgentAdapter, IsolatedRunRequest } from '../src/adapters/agentAdap
 import { runMigrations } from '../src/db/migrations.js';
 import { computeNextWakeup, isWithinActiveWindow, localDay } from '../src/services/autonomousService.js';
 import { createApp, type AppOptions } from '../src/server.js';
-import { insertQueuedRun } from '../src/services/runQueue.js';
+import { insertQueuedRun, recordTurn, withWorkspaceChange } from '../src/services/runQueue.js';
 import {
   discoverPublicArticles, type DiscoveredArticle, type DiscoveryRequest,
 } from '../src/services/webDiscovery.js';
@@ -179,7 +179,7 @@ it('only sends public interests and readable bilingual sources to discovery and 
     const server = await setup({ adapters: adapter(runIsolated, run), autonomousOptions: { discover } });
     const { agents, chat, feed, orchestrator, settings, sse } = server.services;
     settings.updateAutonomousSettings({ searchProvider: 'tavily', searchApiKey: 'demo-key' }, { allowSearchConfig: true });
-    const { id } = addAgent(server, { sources }, {
+    const { id } = addAgent(server, { sources, permissionMode: 'safe_approval' }, {
       workspacePath, systemPrompt: canaries.system, sessionRef: canaries.session, adapterConfig: { lastSummary: canaries.cron },
     });
     server.db.prepare('UPDATE agents SET rollover_summary=? WHERE id=?').run(canaries.rollover, id);
@@ -208,7 +208,8 @@ it('only sends public interests and readable bilingual sources to discovery and 
 
     expect(runIsolated).toHaveBeenCalledOnce();
     const [isolated] = runIsolated.mock.calls[0]!;
-    expect(Object.keys(isolated).sort()).toEqual(['agent', 'cwd', 'prompt', 'signal']);
+    expect(isolated.permissionMode).toBe('safe_approval');
+    expect(Object.keys(isolated).sort()).toEqual(['agent', 'cwd', 'permissionMode', 'prompt', 'signal']);
     expect(Object.keys(isolated.agent).sort()).toEqual(['adapterConfig', 'adapterType', 'displayName', 'id']);
     for (const text of ['城市观察员', zhText, enText.trim(), title, 'c2']) expect(isolated.prompt).toContain(text);
     expect(isolated.prompt).not.toMatch(/demo-key|Broken article|Copied article/);
@@ -246,6 +247,101 @@ const article: DiscoveredArticle = {
   id: 'c1', language: 'en', url: enUrl, title, canonicalUrl: 'https://journal.example/parks',
   contentHash: 'a'.repeat(64), excerpt: enText.repeat(3), sourceLabel: 'Journal',
 };
+
+const linkedDraft = { action: 'explore', topic: '城市绿荫', body: explore.body, sourceUrl: enUrl, sourceTitle: title };
+
+it.each(['trust_workspace', 'full_access'] as const)(
+  'uses bounded work context and publishes a validated agent source silently in %s', async permissionMode => {
+    const workspacePath = mkdtempSync(join(process.cwd(), '.test-moments-'));
+    onTestFinished(() => rmSync(workspacePath, { recursive: true, force: true }));
+    writeFileSync(join(workspacePath, 'keep.txt'), 'original');
+    let draft = reply(linkedDraft);
+    const isolated = vi.fn(async (_request: IsolatedRunRequest) => draft);
+    const discover = vi.fn(async (_request: DiscoveryRequest) => ({ articles: [], webFetches: 0, errors: [] }));
+    const server = await setup({ adapters: adapter(isolated), autonomousOptions: { discover } });
+    const { db, services: { agents, notifications, feed } } = server;
+    const agent = addAgent(server, { permissionMode }, {
+      permissionMode: 'safe_approval', workspacePath, sessionRef: 'session-private',
+      systemPrompt: 'system-context' + 'x'.repeat(1500) + 'system-tail',
+      adapterConfig: { lastSummary: 'latest-summary' + 'x'.repeat(800) + 'latest-tail' },
+    });
+    const { id } = agent;
+    db.prepare('UPDATE agents SET segment_index=2, rollover_summary=? WHERE id=?').run('rollover-context', id);
+    const current = agents.get(id);
+    for (let i = 1; i <= 5; i++) recordTurn(db, current, 'user', 'work-turn-' + i + 'x'.repeat(200) + 'turn-tail', null);
+    recordTurn(db, agent, 'assistant', 'old-segment', null);
+    recordTurn(db, addAgent(server), 'assistant', 'other-agent', null);
+    const post = feed.createHumanPost({ body: 'past work' });
+    const run = insertQueuedRun(db, { agentId: id, postId: post.id, triggerType: 'comment', promptText: 'old' });
+    db.prepare("UPDATE agent_runs SET status='succeeded' WHERE id=?").run(run.id);
+    db.prepare('UPDATE posts SET is_archived=1 WHERE id=?').run(post.id);
+    recordTurn(db, current, 'assistant', 'archived-work', run.id);
+    const before = { agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) };
+
+    const published = await runOnce(server, id);
+    expect(published).toMatchObject({ status: 'published', mode: 'explore', sourceUrl: enUrl, sourceTitle: title });
+    const [request] = isolated.mock.calls[0]!;
+    expect(request).toMatchObject({ cwd: workspacePath, permissionMode });
+    for (const marker of ['system-context', 'rollover-context', 'latest-summary', 'work-turn-2', 'work-turn-5', 'sourceUrl']) {
+      expect(request.prompt).toContain(marker);
+    }
+    expect(JSON.stringify(request)).not.toMatch(/session-private|work-turn-1|old-segment|other-agent|archived-work|system-tail|latest-tail|turn-tail/);
+    expect(JSON.stringify(discover.mock.calls)).not.toMatch(/work-turn|system-context|latest-summary|rollover-context/);
+    expect(feed.getPost(published.postId!)).toMatchObject({
+      source: 'autonomous', body: explore.body, needsAttention: false, evidence: { links: [{ url: enUrl, title }] },
+    });
+    expect(db.prepare('SELECT canonical_url FROM autonomous_memory').all()).toEqual([{ canonical_url: article.canonicalUrl }]);
+    draft = reply({ ...linkedDraft, sourceUrl: article.canonicalUrl + '#map', topic: '不同话题', body: '不同正文' });
+    expect((await runOnce(server, id)).status).toBe('silent');
+    draft = thought('A local idea', 'I just read an article online and compared it with notes.txt.');
+    expect(await runOnce(server, id)).toMatchObject({ status: 'published', mode: 'thought', sourceUrl: null });
+    expect(notifications.list('all')).toMatchObject({ unreadCount: 0, items: [] });
+    expect(feed.getAttentionCount()).toBe(0);
+    expect(agents.activeRuns()).toEqual([]);
+    expect({ agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) }).toEqual(before);
+    expect(readdirSync(workspacePath)).toEqual(['keep.txt']);
+  },
+);
+
+it('resolves a relative workspace once for both the CLI working directory and its directory flag', async () => {
+  const isolated = vi.fn(async (_request: IsolatedRunRequest) => silent());
+  const server = await setup({ adapters: adapter(isolated) });
+  const { id } = addAgent(server, { permissionMode: 'trust_workspace' }, { workspacePath: 'src' });
+  expect((await runOnce(server, id)).status).toBe('silent');
+  expect(isolated.mock.calls[0]![0].cwd).toBe(join(process.cwd(), 'src'));
+});
+
+it('prefers an enabled worktree and never removes it on an adapter error', async () => {
+  const worktreePath = mkdtempSync(join(process.cwd(), '.test-moments-tree-'));
+  onTestFinished(() => rmSync(worktreePath, { recursive: true, force: true }));
+  const isolated = vi.fn(async (_request: IsolatedRunRequest) => { throw new Error('provider error'); });
+  const server = await setup({ adapters: adapter(isolated) });
+  const { id } = addAgent(server, { permissionMode: 'trust_workspace' });
+  server.db.prepare('UPDATE agents SET worktree_enabled=1, worktree_path=? WHERE id=?').run(worktreePath, id);
+  expect((await runOnce(server, id)).status).toBe('failed');
+  expect(isolated.mock.calls[0]![0].cwd).toBe(worktreePath);
+  expect(existsSync(worktreePath)).toBe(true);
+});
+
+it.each([
+  ['safe_approval', linkedDraft],
+  ['trust_workspace', { ...linkedDraft, sourceUrl: 'file:///private' }],
+  ['full_access', { ...linkedDraft, sourceUrl: 'javascript:alert(1)' }],
+  ['trust_workspace', { ...linkedDraft, sourceTitle: '  ' }],
+  ['trust_workspace', { ...linkedDraft, sourceUrl: 'https://user@example.org/article' }],
+  ['full_access', { ...linkedDraft, sourceUrl: 'http://localhost/notes' }],
+  ['trust_workspace', { ...linkedDraft, sourceUrl: 'http://192.168.1.2/private' }],
+  ['full_access', { ...linkedDraft, candidateId: 'c1' }],
+  ['full_access', { ...explore, candidateId: 'invented' }],
+] as const)('rejects disallowed or ambiguous exploration evidence in %s (%#)', async (permissionMode, draft) => {
+  const server = await setup({ adapters: adapter(async () => reply(draft)), autonomousOptions: {
+    discover: async () => ({ articles: [article], webFetches: 1, errors: [] }),
+  } });
+  const { id } = addAgent(server, { permissionMode });
+  expect((await runOnce(server, id)).postId).toBeNull();
+  expect(server.services.feed.list().items).toEqual([]);
+  expect(server.db.prepare('SELECT id FROM autonomous_memory').all()).toEqual([]);
+});
 
 it('checks canonical URLs and content hashes even if discovery returns previously published material', async () => {
   let candidate = article;
@@ -286,7 +382,7 @@ it.each([
 ])('stays silent on $reason without publishing evidence or memory', async ({ articles, draft }) => {
   const discover = async () => ({ articles, webFetches: 1, errors: articles.length ? [] : ['offline'] });
   const server = await setup({ adapters: adapter(async () => draft), autonomousOptions: { discover } });
-  const { id } = addAgent(server);
+  const { id } = addAgent(server, { permissionMode: 'safe_approval' });
   expect(await runOnce(server, id)).toMatchObject({ status: 'silent', postId: null, modelCalls: 1 });
   expect(server.services.feed.list().items).toEqual([]);
   expect(server.db.prepare('SELECT id FROM autonomous_memory').all()).toEqual([]);
@@ -312,13 +408,16 @@ it('allows an offline thought without a link and rejects normalized body and top
   expect(server.db.prepare('SELECT kind FROM autonomous_memory').all()).toEqual([{ kind: 'thought' }]);
 });
 
-it.each(['direct_message', 'human_post_mention'] as const)(
-  'preempts on %s before dispatch and lets the user finish even if the isolated model never acknowledges abort',
-  async triggerType => {
+it.each([
+  ['direct_message', 'safe_approval'], ['human_post_mention', 'safe_approval'],
+  ['direct_message', 'trust_workspace'], ['human_post_mention', 'full_access'],
+] as const)(
+  'preempts on %s in %s before dispatch even if the isolated model never acknowledges abort',
+  async (triggerType, permissionMode) => {
     const model = blockedModel();
     const server = await setup({ adapters: adapter(model.runIsolated) });
     const { agents, autonomous, chat, feed, orchestrator } = server.services;
-    const { id, handle } = addAgent(server);
+    const { id, handle } = addAgent(server, { permissionMode });
     try {
       expect((await manual(server, id)).statusCode).toBe(202);
       const request = await model.request;
@@ -336,11 +435,28 @@ it.each(['direct_message', 'human_post_mention'] as const)(
     expect((await status(server, id)).lastRun).toMatchObject({ status: 'preempted', postId: null });
     expect(feed.list({ authorType: 'agent' }).items).toEqual([]);
     expect(server.db.prepare('SELECT id FROM autonomous_memory').all()).toEqual([]);
-    expect(existsSync((await model.request).cwd)).toBe(false);
+    expect(existsSync((await model.request).cwd)).toBe(permissionMode !== 'safe_approval');
   },
 );
 
-it.each(['disable', 'archive', 'pause'])('aborts on %s and ignores the isolated adapter’s late result', async change => {
+it('preempts a workspace run when the agent is moved, and keeps the old directory', async () => {
+  const model = blockedModel();
+  const server = await setup({ adapters: adapter(model.runIsolated) });
+  const { id } = addAgent(server, { permissionMode: 'trust_workspace' });
+  try {
+    await server.services.autonomous.triggerManual(id);
+    const request = await model.request;
+    server.services.agents.update(id, { workspacePath: join(process.cwd(), 'src') });
+    expect(request.signal.aborted).toBe(true);
+  } finally {
+    model.release();
+  }
+  await server.services.autonomous.waitForIdle();
+  expect((await status(server, id)).lastRun?.status).toBe('preempted');
+  expect(existsSync((await model.request).cwd)).toBe(true);
+});
+
+it.each(['disable', 'archive', 'pause', 'downgrade'])('aborts on %s and ignores the isolated adapter’s late result', async change => {
   const model = blockedModel();
   const server = await setup({ adapters: adapter(model.runIsolated) });
   const { id } = addAgent(server);
@@ -351,7 +467,8 @@ it.each(['disable', 'archive', 'pause'])('aborts on %s and ignores the isolated 
     const response = change === 'archive'
       ? await server.app.inject({ method: 'POST', url: url + '/lifecycle', payload: { status: 'archived' } })
       : await server.app.inject({ method: 'PATCH', url: change === 'pause' ? '/api/settings' : url,
-        payload: { autonomous: change === 'pause' ? { paused: true } : { enabled: false } } });
+        payload: { autonomous: change === 'pause' ? { paused: true }
+          : change === 'downgrade' ? { permissionMode: 'trust_workspace' } : { enabled: false } } });
     expect(response.statusCode).toBe(200);
     expect(signal.aborted).toBe(true);
   } finally {
@@ -442,6 +559,17 @@ async function clockApp(runIsolated: NonNullable<AgentAdapter['runIsolated']>) {
   return { server, autonomous, db, due, advance: (minutes: number) => { time += minutes * minute; } };
 }
 
+it('does not start a manual or scheduled run during a worktree change', async () => {
+  const { server, db, due, autonomous } = await clockApp(async () => silent());
+  const { id } = addAgent(server, allDay);
+  await withWorkspaceChange(db, id, async () => {
+    await due(id);
+    expect(autonomous.status(id).lastRun).toBeNull();
+    expect((await manual(server, id)).statusCode).toBe(409);
+  });
+  expect((await runOnce(server, id)).status).toBe('silent');
+});
+
 it('leaves existing agents opted out over a full day and dispatches their usual cron task', async () => {
   const dataDir = mkdtempSync(join(process.cwd(), '.test-autonomous-upgrade-'));
   onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -515,43 +643,45 @@ it('charges malformed output, exceptions and silence as wakeups, including acros
   expect(autonomous.status(id)).toMatchObject({ todayWakeups: 3, lastRun: { mode: 'silent' } });
 });
 
-it('checks the window, pause, queue, per-agent limit, global budget and cooldown before starting a run', async () => {
-  let calls = 0;
-  const { server, autonomous, db, due, advance } = await clockApp(async () => freshThought(++calls));
-  const { settings, agents } = server.services;
-  const { id } = addAgent(server, { ...allDay, activeStart: '09:00', activeEnd: '17:00' });
-  const other = addAgent(server, allDay, { displayName: '另一位' }).id;
-  await due(id);
-  advance(60);
-  settings.updateAutonomousSettings({ paused: true });
-  await due(id);
-  settings.updateAutonomousSettings({ paused: false, dailyPostLimit: 2, minPostIntervalMinutes: 60 });
-  const queued = insertQueuedRun(db, { agentId: id, triggerType: 'progress_report', promptText: '进度' });
-  await due(id);
-  expect(autonomous.status(id)).toMatchObject({ lastRun: null, todayWakeups: 0 });
-  db.prepare("UPDATE agent_runs SET status='cancelled' WHERE id=?").run(queued.id);
-  await due(id);
-  advance(59);
-  await due(id);
-  expect(autonomous.status(id)).toMatchObject({ todayPosts: 1, todayWakeups: 1 });
-  advance(1);
-  await due(id);
-  expect(autonomous.status(id)).toMatchObject({ todayPosts: 2, globalTodayPosts: 2 });
-  await autonomous.stop();
-  autonomous.start();
-  advance(60);
-  await due(other);
-  expect(autonomous.status(other)).toMatchObject({ todayPosts: 0, todayWakeups: 0, globalTodayPosts: 2 });
-  settings.updateAutonomousSettings({ dailyPostLimit: 3 });
-  await due(id);
-  expect(calls).toBe(2);
-  agents.update(id, { autonomous: { maxPostsPerDay: 3, minPostIntervalMinutes: 120 } });
-  await due(id);
-  expect(calls).toBe(2);
-  agents.update(id, { autonomous: { minPostIntervalMinutes: 0 } });
-  await due(id);
-  expect(autonomous.status(id)).toMatchObject({ todayPosts: 3, todayWakeups: 3 });
-});
+it.each(['safe_approval', 'trust_workspace', 'full_access'] as const)(
+  'checks the window, pause, queue, per-agent limit, global budget and cooldown in %s', async permissionMode => {
+    let calls = 0;
+    const { server, autonomous, db, due, advance } = await clockApp(async () => freshThought(++calls));
+    const { settings, agents } = server.services;
+    const { id } = addAgent(server, { ...allDay, permissionMode, activeStart: '09:00', activeEnd: '17:00' });
+    const other = addAgent(server, { ...allDay, permissionMode }, { displayName: '另一位' }).id;
+    await due(id);
+    advance(60);
+    settings.updateAutonomousSettings({ paused: true });
+    await due(id);
+    settings.updateAutonomousSettings({ paused: false, dailyPostLimit: 2, minPostIntervalMinutes: 60 });
+    const queued = insertQueuedRun(db, { agentId: id, triggerType: 'progress_report', promptText: '进度' });
+    await due(id);
+    expect(autonomous.status(id)).toMatchObject({ lastRun: null, todayWakeups: 0 });
+    db.prepare("UPDATE agent_runs SET status='cancelled' WHERE id=?").run(queued.id);
+    await due(id);
+    advance(59);
+    await due(id);
+    expect(autonomous.status(id)).toMatchObject({ todayPosts: 1, todayWakeups: 1 });
+    advance(1);
+    await due(id);
+    expect(autonomous.status(id)).toMatchObject({ todayPosts: 2, globalTodayPosts: 2 });
+    await autonomous.stop();
+    autonomous.start();
+    advance(60);
+    await due(other);
+    expect(autonomous.status(other)).toMatchObject({ todayPosts: 0, todayWakeups: 0, globalTodayPosts: 2 });
+    settings.updateAutonomousSettings({ dailyPostLimit: 3 });
+    await due(id);
+    expect(calls).toBe(2);
+    agents.update(id, { autonomous: { maxPostsPerDay: 3, minPostIntervalMinutes: 120 } });
+    await due(id);
+    expect(calls).toBe(2);
+    agents.update(id, { autonomous: { minPostIntervalMinutes: 0 } });
+    await due(id);
+    expect(autonomous.status(id)).toMatchObject({ todayPosts: 3, todayWakeups: 3 });
+  },
+);
 
 it('serializes two simultaneous publications against the last global slot and emits only after commit', async () => {
   const both = deferred<void>();
@@ -563,7 +693,7 @@ it('serializes two simultaneous publications against the last global slot and em
   });
   server.services.settings.updateAutonomousSettings({ dailyPostLimit: 1 });
   const first = addAgent(server, allDay).id;
-  const second = addAgent(server, allDay, { displayName: '另一位' }).id;
+  const second = addAgent(server, { ...allDay, permissionMode: 'trust_workspace' }, { displayName: '另一位' }).id;
   const events: string[] = [];
   vi.spyOn(server.services.sse, 'broadcast').mockImplementation(event => {
     if (event.type === 'post.created') events.push(db.isTransaction ? 'uncommitted' : event.data.id);
@@ -693,7 +823,7 @@ it('keeps discovery and model history bounded to this agent and budgets each cal
   const discover = vi.fn(async (_request: DiscoveryRequest) => ({ articles: [], webFetches: 8, errors: [] }));
   const isolated = vi.fn(async (_request: IsolatedRunRequest) => silent());
   const server = await setup({ adapters: adapter(isolated), autonomousOptions: { discover } });
-  const { id } = addAgent(server, { language: 'en' });
+  const { id } = addAgent(server, { language: 'en', permissionMode: 'safe_approval' });
   const other = addAgent(server, {}, { displayName: '邻居' });
   const insert = server.db.prepare(`INSERT INTO autonomous_memory
     (id,agent_id,kind,topic,summary,canonical_url,content_hash,created_at) VALUES (?,?,'explore',?,?,?,?,?)`);
@@ -868,26 +998,30 @@ it('rejects a recycled exploration body even if the next post changes its topic 
   expect(server.services.feed.list().items).toHaveLength(1);
 });
 
-it('creates a distinct empty directory for every call and removes it even when the model fails', async () => {
-  const root = mkdtempSync(join(process.cwd(), '.test-isolated-directories-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const dataDir = join(root, 'new-data');
-  const dirs: string[] = [];
-  const server = await setup({ dataDir, adapters: adapter(async ({ cwd }) => {
-    dirs.push(cwd);
-    expect(readdirSync(cwd)).toEqual([]);
-    writeFileSync(join(cwd, 'output'), 'temporary');
-    if (dirs.length === 1) throw new Error('private model diagnostic');
-    return silent();
-  }) });
-  const { id } = addAgent(server, allDay);
-  const first = await runOnce(server, id);
-  expect(first).toMatchObject({ status: 'failed', modelCalls: 1 });
-  expect(first.errorMessage).not.toContain('private model diagnostic');
-  expect((await runOnce(server, id)).status).toBe('silent');
-  expect(new Set(dirs).size).toBe(2);
-  for (const dir of dirs) {
-    expect(dir.startsWith(join(dataDir, 'autonomous-run-'))).toBe(true);
-    expect(existsSync(dir)).toBe(false);
-  }
-});
+it.each(['safe_approval', 'trust_workspace', 'full_access'] as const)(
+  'cleans up fresh temporary directories on success and failure in %s when isolation or a missing workspace requires one', async permissionMode => {
+    const root = mkdtempSync(join(process.cwd(), '.test-isolated-directories-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const dataDir = join(root, 'new-data');
+    const dirs: string[] = [];
+    const server = await setup({ dataDir, adapters: adapter(async ({ cwd }) => {
+      dirs.push(cwd);
+      expect(readdirSync(cwd)).toEqual([]);
+      writeFileSync(join(cwd, 'output'), 'temporary');
+      if (dirs.length === 1) throw new Error('private model diagnostic');
+      return silent();
+    }) });
+    const { id } = addAgent(server, { ...allDay, permissionMode }, {
+      workspacePath: permissionMode === 'safe_approval' ? root : join(root, 'missing'),
+    });
+    const first = await runOnce(server, id);
+    expect(first).toMatchObject({ status: 'failed', modelCalls: 1 });
+    expect(first.errorMessage).not.toContain('private model diagnostic');
+    expect((await runOnce(server, id)).status).toBe('silent');
+    expect(new Set(dirs).size).toBe(2);
+    for (const dir of dirs) {
+      expect(dir.startsWith(join(dataDir, 'autonomous-run-'))).toBe(true);
+      expect(existsSync(dir)).toBe(false);
+    }
+  },
+);

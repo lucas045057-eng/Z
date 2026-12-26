@@ -163,7 +163,7 @@ it('grants exactly one approved write, captures its Git diff and returns to read
   git('add', 'result.txt');
   git('commit', '-qm', 'baseline');
 
-  const agent = await managed('Coder');
+  const agent = await managed('Coder', { permissionMode: 'safe_approval' });
   expect(agent.permissionMode).toBe('safe_approval');
   const task = await post('@Coder [plan] 修改结果');
   const original = await completed(agent.id, 'human_post_mention', 1, 'awaiting_approval');

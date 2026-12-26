@@ -240,6 +240,35 @@ it('blocks cleanup and execution-setting changes for queued, running and awaitin
   expect(git(agent.worktreePath!, 'branch', '--show-current')).toBe(agent.worktreeBranch);
 }, 15_000);
 
+it('drains an autonomous writer before removing its checkout', async () => {
+  const { autonomous, worktrees } = server.services;
+  const agent = await provision({ autonomous: { enabled: true, allowWeb: false } });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const isolated = vi.spyOn(CodexCliAdapter.prototype, 'runIsolated').mockImplementation(async () => {
+    await gate;
+    return { replyText: '{"action":"silent","reason":"done"}' };
+  });
+  try {
+    await autonomous.triggerManual(agent.id);
+    await vi.waitFor(() => expect(isolated).toHaveBeenCalledOnce());
+    const { signal } = isolated.mock.calls[0]![0];
+    const removing = worktrees.cleanup(agent.id, { force: false, deleteBranch: false });
+    try {
+      await vi.waitFor(() => expect(signal.aborted).toBe(true), { timeout: 5000 });
+      expect(existsSync(agent.worktreePath!)).toBe(true);
+    } finally {
+      release();
+      await removing;
+    }
+    expect(autonomous.status(agent.id).lastRun?.status).toBe('preempted');
+    expect(existsSync(agent.worktreePath!)).toBe(false);
+  } finally {
+    isolated.mockRestore();
+    release();
+  }
+}, 15_000);
+
 it('allows safe cleanup and branch deletion after merging the isolated commit', async () => {
   const agent = await provision({ worktreeBranch: 'reviewed' });
   const root = agent.worktreePath!;

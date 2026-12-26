@@ -16,7 +16,7 @@ beforeEach(async () => {
     return { replyText: '完成 @work' };
   } } } });
   agentId = server.services.agents.create({
-    displayName: 'work', adapterType: 'codex_cli', workspacePath: import.meta.dirname,
+    displayName: 'work', adapterType: 'codex_cli', workspacePath: import.meta.dirname, permissionMode: 'safe_approval',
   }).agent.id;
 });
 afterEach(async () => { await server.close(); });

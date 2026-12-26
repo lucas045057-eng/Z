@@ -42,10 +42,23 @@ function allowed(address: string, localSearch: boolean) {
   return !blocked.check(address) && (localSearch || !privateNetworks.check(address));
 }
 
-async function resolveTarget(url: URL, options: FetchOptions, localSearch: boolean) {
+function targetHost(url: URL, localSearch: boolean) {
   const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
-    (!localSearch && /(^|\.)(localhost|local|internal)$/i.test(host))) throw new Error('Blocked URL');
+    (!localSearch && /(^|\.)(localhost|local|internal)$/i.test(host))) return;
+  return host;
+}
+
+// Validate evidence without making an extra network request. Fetches still check every DNS result below.
+export function isPublicSourceUrl(value: string): boolean {
+  const url = URL.parse(value);
+  const host = url && targetHost(url, false);
+  return !!host && (!isIP(host) || allowed(host, false));
+}
+
+async function resolveTarget(url: URL, options: FetchOptions, localSearch: boolean) {
+  const host = targetHost(url, localSearch);
+  if (!host) throw new Error('Blocked URL');
   const resolve: NonNullable<FetchOptions['lookup']> = options.lookup ?? lookup;
   const addresses = isIP(host) ? [{ address: host }] : await resolve(host, { all: true, verbatim: true });
   if (!addresses.length || addresses.some(({ address }) => !allowed(address, localSearch))) throw new Error('Blocked address');

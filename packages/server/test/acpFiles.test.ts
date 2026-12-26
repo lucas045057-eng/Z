@@ -113,3 +113,40 @@ it('preserves permissions of an existing file when replacing its content', async
   expect(statSync(path).mode).toBe(mode);
   expect(readdirSync(cwd)).toEqual(['script']);
 });
+
+const fullAccess = { allowOutsideWorkspace: true };
+
+it('allows regular outside files only by explicit opt-in, resolving relative paths against cwd', async () => {
+  const absolute = { sessionId, path: join(outside, 'private') };
+  const relative = { sessionId, path: '../work-other/new' };
+  await expect(readAcpFile(cwd, absolute, signal, {})).rejects.toThrow();
+  await expect(writeAcpFile(cwd, { ...relative, content: 'x' }, signal, { allowOutsideWorkspace: false })).rejects.toThrow();
+  expect(await readAcpFile(cwd, absolute, signal, fullAccess)).toEqual({ content: 'original' });
+  await writeAcpFile(cwd, { ...absolute, content: 'changed' }, signal, fullAccess);
+  await writeAcpFile(cwd, { ...relative, content: 'one\r\ntwo' }, signal, fullAccess);
+  expect(readFileSync(absolute.path, 'utf8')).toBe('changed');
+  expect(await readAcpFile(cwd, { ...relative, line: 2 }, signal, fullAccess)).toEqual({ content: 'two' });
+  expect(readdirSync(outside).sort()).toEqual(['new', 'private']);
+});
+
+it('still rejects devices, streams, control characters and non-files with full access', async () => {
+  const paths = ['NUL', 'con.txt', 'LPT2.log', 'COM1 ', 'CONIN$', 'private:stream', 'a\0b', 'a\tb', 'a\x7fb'];
+  for (const path of [outside, ...paths.map(name => join(outside, name))]) {
+    await expect(readAcpFile(cwd, { sessionId, path }, signal, fullAccess)).rejects.toThrow(/ACP/);
+    await expect(writeAcpFile(cwd, { sessionId, path, content: 'x' }, signal, fullAccess)).rejects.toThrow(/ACP/);
+  }
+  expect(readdirSync(outside)).toEqual(['private']);
+});
+
+it('stages outside writes beside the target and cleans up if the write fails', async () => {
+  const path = join(outside, 'private');
+  await afterWrite(() => {
+    expect(readdirSync(cwd)).toEqual([]);
+    expect(readdirSync(outside)).toContainEqual(expect.stringMatching(/^\.z-.*\.tmp$/));
+    expect(readFileSync(path, 'utf8')).toBe('original');
+    throw new Error('disk full');
+  });
+  await expect(writeAcpFile(cwd, { sessionId, path, content: 'draft' }, signal, fullAccess)).rejects.toThrow('disk full');
+  expect(readFileSync(path, 'utf8')).toBe('original');
+  expect(readdirSync(outside)).toEqual(['private']);
+});

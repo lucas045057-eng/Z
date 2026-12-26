@@ -47,7 +47,7 @@ it.each([1, 2])('upgrades an existing pre-Worktree v%i database without losing a
       .toEqual({ id: 'legacy', handle: '工作助手', worktree_enabled: 0,
         worktree_path: null, worktree_branch: null, worktree_base_ref: null });
     expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all())
-      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(version => ({ version })));
+      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(version => ({ version })));
     expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='queued_runs'").get()).toBeDefined();
     expect(() => db.exec('UPDATE agents SET worktree_enabled=2')).toThrow(/CHECK/);
     db.exec("UPDATE agents SET worktree_enabled=1, worktree_branch='preserved'");
@@ -103,7 +103,7 @@ it('upgrades populated v2 agents without detaching children, losing worktrees or
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
-    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 13 });
+    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 14 });
     db.exec("UPDATE agents SET display_name='renamed' WHERE id='a'; UPDATE comments SET body='edited'");
     expect(db.prepare('SELECT agent_name, body FROM search_index ORDER BY entity_type').all()).toEqual([
       { agent_name: 'renamed @dev', body: 'edited' }, { agent_name: 'renamed @dev', body: 'status' },
@@ -191,14 +191,93 @@ describe('database migrations', () => {
   afterEach(() => db.close());
   const version = () => db.prepare('SELECT max(version) AS version FROM schema_migrations').get()?.version;
 
-  it('creates a fresh v13 database with foreign keys enabled and valid', () => {
+  it('creates a fresh v14 database with foreign keys enabled and valid', () => {
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('inbox_events','agents_by_token')").all())
       .toEqual([]);
+  });
+
+  it('upgrades v13 without changing saved permissions, rowids, references, indexes or triggers', () => {
+    populateV6(db);
+    runMigrations(db, 13);
+    expect(version()).toBe(13);
+    db.exec(`INSERT INTO agent_handle_aliases VALUES ('former', 'b');
+      INSERT INTO agent_autonomous_configs(agent_id,config_json,updated_at) VALUES ('a','{}','t3');
+      CREATE INDEX agents_by_permission ON agents(permission_mode);
+      CREATE TRIGGER agent_permission_changed AFTER UPDATE OF permission_mode ON agents BEGIN
+        UPDATE agents SET updated_at='changed' WHERE id=NEW.id;
+      END;`);
+    const snapshot = () => ({
+      rows: retainedRows(db, [...retainedTables, 'agent_handle_aliases', 'agent_autonomous_configs']),
+      indexesAndTriggers: db.prepare(`SELECT name,sql FROM sqlite_schema WHERE type='trigger'
+        OR (type='index' AND tbl_name='agents') ORDER BY name`).all(),
+    });
+    const before = snapshot();
+    const permissions = () => db.prepare('SELECT id,permission_mode FROM agents ORDER BY id').all();
+    expect(permissions()).toEqual([
+      { id: 'a', permission_mode: 'trust_workspace' }, { id: 'b', permission_mode: 'safe_approval' },
+    ]);
+    const insert = (mode: string | null) => db.prepare(`INSERT INTO agents
+      (id,handle,display_name,avatar,category,adapter_type,workspace_path,permission_mode,created_at,updated_at)
+      VALUES ('d','explicit','助手','🌱','work','codex_cli','/repo',?,'t1','t2')`).run(mode);
+    expect(() => insert('full_access')).toThrow(/CHECK/);
+
+    runMigrations(db);
+    expect(version()).toBe(14);
+    expect(snapshot()).toEqual(before);
+    expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(() => insert('unknown')).toThrow(/CHECK/);
+    expect(() => insert(null)).toThrow(/NOT NULL/);
+    addAgent(db, 'c', 'default');
+    insert('full_access');
+    expect(permissions().slice(2)).toEqual([
+      { id: 'c', permission_mode: 'full_access' }, { id: 'd', permission_mode: 'full_access' },
+    ]);
+    db.exec("UPDATE agents SET permission_mode='safe_approval' WHERE id='d'");
+    expect(db.prepare("SELECT updated_at FROM agents WHERE id='d'").get()).toEqual({ updated_at: 'changed' });
+    const after = snapshot();
+    runMigrations(db);
+    expect(snapshot()).toEqual(after);
+  });
+
+  it.each([0, 1])('keeps cross-table triggers and views usable across v14 with legacy_alter_table=%i', legacy => {
+    runMigrations(db, 13);
+    addAgent(db, 'a', 'current');
+    db.exec(`PRAGMA legacy_alter_table=${legacy};
+      CREATE TRIGGER track_alias AFTER INSERT ON agent_handle_aliases BEGIN
+        UPDATE agents SET bio=NEW.handle WHERE id=NEW.agent_id;
+      END;
+      CREATE VIEW agent_bios AS SELECT id, bio FROM agents;`);
+
+    runMigrations(db);
+    expect(db.prepare('PRAGMA legacy_alter_table').get()).toEqual({ legacy_alter_table: legacy });
+    db.exec("INSERT INTO agent_handle_aliases VALUES ('former', 'a')");
+    expect(db.prepare('SELECT * FROM agent_bios').all()).toEqual([{ id: 'a', bio: 'former' }]);
+  });
+
+  it('restores legacy_alter_table when the v14 table swap fails', () => {
+    runMigrations(db, 13);
+    db.exec('PRAGMA legacy_alter_table=OFF; CREATE TABLE agents_new (id TEXT)');
+    expect(() => runMigrations(db)).toThrow(/agents_new already exists/i);
+    expect(version()).toBe(13);
+    expect(db.prepare('PRAGMA legacy_alter_table').get()).toEqual({ legacy_alter_table: 0 });
+  });
+
+  it('rolls back v14 when an existing agent reference is broken', () => {
+    runMigrations(db, 13);
+    db.exec(`PRAGMA foreign_keys=OFF;
+      INSERT INTO agent_handle_aliases VALUES ('former', 'missing');
+      PRAGMA foreign_keys=ON`);
+    expect(() => runMigrations(db)).toThrow(/foreign key.*v14/i);
+    expect(version()).toBe(13);
+    expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
+    addAgent(db, 'missing', 'restored');
+    expect(db.prepare('SELECT permission_mode FROM agents').get()).toEqual({ permission_mode: 'safe_approval' });
   });
 
   it('upgrades v12 with autonomous mode disabled and preserves existing feed data and search', () => {
@@ -218,7 +297,7 @@ describe('database migrations', () => {
     });
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(snapshot()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(new AgentService(db, new SseHub()).get('b').autonomous.enabled).toBe(false);
@@ -265,7 +344,7 @@ describe('database migrations', () => {
     db.exec("INSERT INTO todos(id,text) VALUES ('t','备份')");
     expect(version()).toBe(11);
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(db.prepare('SELECT * FROM todos').all()).toEqual([{ id: 't', text: '备份', done: 0 }]);
     expect(db.prepare('SELECT * FROM skills').all()).toEqual([]);
     const bindings = () => db.prepare('SELECT * FROM agent_skills').all();
@@ -357,7 +436,7 @@ describe('database migrations', () => {
     populateV6(db);
     db.exec('DROP TABLE inbox_events');
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -371,7 +450,7 @@ describe('database migrations', () => {
     const originalIndexes = indexes();
     const originalTriggers = triggers();
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(rows()).toEqual(before);
     expect(indexes()).toEqual(originalIndexes);
     expect(triggers()).toEqual(originalTriggers);
@@ -434,7 +513,7 @@ describe('database migrations', () => {
       workspace_path,session_ref,created_at,updated_at) VALUES (?1,?1,'Pi','π','work','pi_rpc',?2,'file','t','t')`);
     expect(() => insert.run({ 1: 'pi', 2: '/repo' })).toThrow(/CHECK/);
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(rows()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
@@ -470,7 +549,7 @@ describe('database migrations', () => {
     const snapshot = () => retainedRows(db, tables);
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('SELECT is_hidden FROM comments').get()).toEqual({ is_hidden: 0 });
     const tags = () => db.prepare('SELECT tag, source_type FROM post_tags ORDER BY tag').all();
@@ -499,7 +578,7 @@ describe('database migrations', () => {
     expect(() => db.exec("UPDATE attachments SET owner_type='turn'")).toThrow(/CHECK/);
     expect(() => db.exec('UPDATE approval_requests SET post_id=NULL')).toThrow(/NOT NULL/);
     runMigrations(db);
-    expect(version()).toBe(13);
+    expect(version()).toBe(14);
     expect(rows()).toMatchObject(before.rows);
     expect(keys()).toEqual(before.keys);
     expect(indexes()).toEqual(expect.arrayContaining(before.indexes));
@@ -534,28 +613,31 @@ describe('database migrations', () => {
   });
 });
 
-it.each(['WAL', 'DELETE'])('verifies a v6 %s snapshot without changing source files or sidecars', mode => {
-  const dir = mkdtempSync(join(tmpdir(), 'z-test-snapshot-'));
-  const path = join(dir, 'fixture.sqlite');
-  const db = new DatabaseSync(path);
-  try {
-    db.exec(`PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0`);
-    populateV6(db);
-    const files = () => ['', '-wal', '-shm'].map(suffix => existsSync(path + suffix) ? readFileSync(path + suffix) : null);
-    const before = files();
-    expect(before.filter(Boolean)).toHaveLength(mode === 'WAL' ? 3 : 1);
-    const output = execFileSync(process.execPath, [join(import.meta.dirname, 'verifyMigration.mjs'), path],
-      { encoding: 'utf8' });
-    expect(isDeepStrictEqual(files(), before)).toBe(true);
-    const result = JSON.parse(output);
-    expect(result).toMatchObject({ from: 6, to: 13, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
-      before: { codex_cli: 1, agents: 2, agent_runs: 2 }, after: { codex_cli: 1, agents: 2, agent_runs: 2 } });
-    expect(result.sourceSha256.before).toEqual(result.sourceSha256.after);
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
-  }
-});
+it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE']] as const)(
+  'verifies a v%i %s snapshot without changing source files or sidecars', (from, mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'z-test-snapshot-'));
+    const path = join(dir, 'fixture.sqlite');
+    const db = new DatabaseSync(path);
+    try {
+      db.exec(`PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0`);
+      populateV6(db);
+      if (from === 13) runMigrations(db, 13);
+      const files = () => ['', '-wal', '-shm'].map(suffix => existsSync(path + suffix) ? readFileSync(path + suffix) : null);
+      const before = files();
+      expect(before.filter(Boolean)).toHaveLength(mode === 'WAL' ? 3 : 1);
+      const output = execFileSync(process.execPath, [join(import.meta.dirname, 'verifyMigration.mjs'), path],
+        { encoding: 'utf8' });
+      expect(isDeepStrictEqual(files(), before)).toBe(true);
+      const result = JSON.parse(output);
+      expect(result).toMatchObject({ from, to: 14, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
+        before: { codex_cli: 1, agents: 2, agent_runs: 2 }, after: { codex_cli: 1, agents: 2, agent_runs: 2 } });
+      expect(result.sourceSha256.before).toEqual(result.sourceSha256.after);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+    }
+  },
+);
 
 it('reopens a WAL database with existing data and applies each migration only once', () => {
   const dir = mkdtempSync(join(tmpdir(), 'z-test-database-'));

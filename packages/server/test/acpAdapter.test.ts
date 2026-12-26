@@ -39,7 +39,7 @@ function initGit() {
 }
 async function create(input: Partial<CreateAgentInput> = {}): Promise<Agent> {
   const response = await server.app.inject({ method: 'POST', url: '/api/agents', payload: {
-    displayName: 'Bolt', handle: 'bolt', adapterType: 'acp', workspacePath: repo,
+    displayName: 'Bolt', handle: 'bolt', adapterType: 'acp', workspacePath: repo, permissionMode: 'safe_approval',
     adapterConfig: { command: process.execPath, args: [fixture] }, ...input,
   } });
   expect(response.statusCode, response.body).toBe(201);
@@ -80,7 +80,7 @@ function gone(id: number) {
 
 async function wslContext(): Promise<AdapterRunContext> {
   const { agent } = server.services.agents.create({
-    displayName: 'WSL', adapterType: 'acp', workspacePath: repo,
+    displayName: 'WSL', adapterType: 'acp', workspacePath: repo, permissionMode: 'safe_approval',
     adapterConfig: { command: process.execPath, args: [fixture] },
   });
   const peer = fileURLToPath(new URL('./fixtures/mock-wsl-acp.mjs', import.meta.url));
@@ -89,17 +89,21 @@ async function wslContext(): Promise<AdapterRunContext> {
   vi.spyOn(wsl, 'wslSpawnArgs').mockImplementation((...args) => ({
     file: process.execPath, args: [peer, ...launch(...args).args],
   }));
+  return context({
+    ...agent, workspacePath: '/home/me/repo',
+    adapterConfig: { ...agent.adapterConfig, providerId: 'antigravity', wslDistro: 'Ubuntu', model: 'model & name' },
+  });
+}
+
+function context(agent: Agent): AdapterRunContext {
   return {
-    agent: {
-      ...agent, workspacePath: '/home/me/repo',
-      adapterConfig: { ...agent.adapterConfig, providerId: 'antigravity', wslDistro: 'Ubuntu', model: 'model & name' },
-    },
+    agent,
     run: {
       id: 'run', agentId: agent.id, triggerType: 'progress_report', status: 'running', postId: null,
       triggerCommentId: null, promptText: '', logTail: '', currentStep: '', errorMessage: null,
       permissionOverride: null, startedAt: null, finishedAt: null, createdAt: agent.createdAt,
     },
-    prompt: 'inspect', attachments: [], permissionMode: 'safe_approval', turns: [],
+    prompt: 'inspect', attachments: [], permissionMode: agent.permissionMode, turns: [],
     mcp: { url: 'http://127.0.0.1:1234/mcp', token: 'secret' },
     onLog: vi.fn(), onStep: vi.fn(), signal: new AbortController().signal,
   };
@@ -140,9 +144,9 @@ it('maps WSL session/load, read and approved write paths between Linux and a Win
       cwd: '/mnt/e/工作/repo', fs: true, read: 'original', write: 'ok', mcpServers: [],
     });
     expect(read).toHaveBeenCalledWith(ctx.agent.workspacePath, expect.objectContaining({ path: 'E:\\工作\\repo\\note.txt' }),
-      expect.any(AbortSignal));
+      expect.any(AbortSignal), { allowOutsideWorkspace: false });
     expect(write).toHaveBeenCalledWith(ctx.agent.workspacePath, expect.objectContaining({ path: 'E:\\工作\\repo\\note.txt' }),
-      expect.any(AbortSignal));
+      expect.any(AbortSignal), { allowOutsideWorkspace: false });
   } finally {
     await adapter.closeAll();
   }
@@ -313,14 +317,18 @@ it('does not grant an unrelated file write when a command is approved', async ()
   expect(await readFile(file(), 'utf8')).toBe('original\n');
 }, 12_000);
 
-it('redacts credentials from streamed text and logs and resets a trusted session when returning to safe mode', async () => {
-  const { id } = await create({ permissionMode: 'trust_workspace' });
+it.each([
+  ['trust_workspace', 'safe_approval'],
+  ['full_access', 'trust_workspace'],
+  ['full_access', 'safe_approval'],
+] as const)('redacts credentials and stops the live session on a downgrade from %s to %s', async (from, to) => {
+  const { id } = await create({ permissionMode: from });
   const events = vi.spyOn(server.services.sse, 'broadcast');
   const first = await turn(id, 'edit persistent echo');
   expect(first.body).toContain('[redacted] option-allow_always');
   expect(events.mock.calls.filter(([e]) => e.type === 'run.log').map(([e]) =>
     e.type === 'run.log' ? e.data.chunk : '').join('')).not.toMatch(/[\w-]{43}/);
-  const updated = server.services.agents.update(id, { permissionMode: 'safe_approval' });
+  const updated = server.services.agents.update(id, { permissionMode: to });
   expect(updated.sessionRef).toBeNull();
   await gone(pid(first.body));
 }, 12_000);
@@ -404,3 +412,91 @@ it('requires a separate decision for each tool and recovers after an unexpected 
   await gone(old);
   expect(pid((await turn(id, 'read')).body)).not.toBe(old);
 }, 18_000);
+
+it.each([
+  ['safe_approval', 'option-allow_once', 'option-reject_once', 'cancelled', 'blocked', 'blocked', 'blocked', 2],
+  ['trust_workspace', 'option-allow_once', 'option-allow_once', 'option-allow_always', 'ok', 'blocked', 'blocked', 0],
+  ['full_access', 'option-allow_always', 'option-allow_always', 'option-allow_always', 'ok', 'private', 'ok', 0],
+] as const)('enforces %s on normal ACP permission requests and unapproved writes', async (
+  permissionMode, inspect, execute, always, write, readOutside, writeOutside, approvals,
+) => {
+  await writeFile(join(root, 'outside.txt'), 'private');
+  const ctx = context(await create({ permissionMode }));
+  ctx.requestApproval = vi.fn(async () => 'rejected' as const);
+  const adapter = new AcpAdapter();
+  try {
+    const { replyText } = await adapter.run({ ...ctx, prompt: 'permissions' });
+    expect(JSON.parse(replyText)).toMatchObject({
+      fs: true, inspect, execute, always, read: 'original\n', write, readOutside, writeOutside,
+      once: permissionMode === 'safe_approval' ? 'option-reject_once' : 'option-allow_once',
+    });
+    expect(ctx.requestApproval).toHaveBeenCalledTimes(approvals);
+    expect(await readFile(join(root, 'outside.txt'), 'utf8')).toBe(writeOutside === 'ok' ? 'changed' : 'private');
+  } finally { await adapter.closeAll(); }
+}, 12_000);
+
+it.each(['trust_workspace', 'full_access'] as const)('never persists a one-run upgrade to %s', async permissionMode => {
+  const ctx = context(await create());
+  const adapter = new AcpAdapter();
+  try {
+    const { replyText } = await adapter.run({ ...ctx, prompt: 'permissions', permissionMode });
+    expect(JSON.parse(replyText)).toMatchObject({
+      inspect: 'option-allow_once', execute: 'option-allow_once', always: 'cancelled',
+    });
+  } finally { await adapter.closeAll(); }
+}, 12_000);
+
+it.each([
+  [undefined, false, 'option-reject_once', 'blocked', 'blocked', 'blocked', 'blocked'],
+  ['safe_approval', false, 'option-reject_once', 'blocked', 'blocked', 'blocked', 'blocked'],
+  ['trust_workspace', true, 'option-allow_once', 'original\n', 'ok', 'blocked', 'blocked'],
+  ['full_access', true, 'option-allow_always', 'original\n', 'ok', 'private', 'ok'],
+] as const)('runs isolated ACP with %s in a fresh child while preserving the work session', async (
+  permissionMode, fs, choice, read, write, readOutside, writeOutside,
+) => {
+  await writeFile(join(root, 'outside.txt'), 'private');
+  const adapter = new AcpAdapter();
+  const ctx = context(await create({ permissionMode: 'full_access' }));
+  try {
+    const work = await adapter.run({ ...ctx, prompt: 'read' });
+    ctx.agent.sessionRef = work.sessionRef;
+    const { replyText } = await adapter.runIsolated({
+      agent: ctx.agent, cwd: repo, prompt: 'permissions', signal: ctx.signal, permissionMode,
+    });
+    const report = JSON.parse(replyText);
+    expect(report).toMatchObject({
+      fs, inspect: choice, execute: choice, read, write, readOutside, writeOutside,
+      once: fs ? 'option-allow_once' : 'option-reject_once', always: fs ? 'option-allow_always' : 'option-reject_once',
+    });
+    expect(await readFile(file(), 'utf8')).toBe(write === 'ok' ? 'changed' : 'original\n');
+    expect(await readFile(join(root, 'outside.txt'), 'utf8')).toBe(writeOutside === 'ok' ? 'changed' : 'private');
+    expect(report.pid).not.toBe(pid(work.replyText));
+    await gone(report.pid);
+    const next = await adapter.run({ ...ctx, prompt: 'edit' });
+    expect(next.replyText).toContain('option-allow_always done');
+    expect(await readFile(file(), 'utf8')).toBe(write === 'ok' ? 'changed changed\n' : 'original changed\n');
+    expect(next.sessionRef).toBe(work.sessionRef);
+    expect(pid(next.replyText)).toBe(pid(work.replyText));
+  } finally { await adapter.closeAll(); }
+}, 15_000);
+
+it.each(['trust_workspace', 'full_access'] as const)('maps only host-backed WSL paths in isolated %s', async permissionMode => {
+  const { agent, signal } = await wslContext();
+  const read = vi.spyOn(acpFiles, 'readAcpFile').mockResolvedValue({ content: 'original' });
+  const write = vi.spyOn(acpFiles, 'writeAcpFile').mockResolvedValue();
+  const adapter = new AcpAdapter();
+  const request = { agent, signal, prompt: 'inspect', permissionMode };
+  const home = await adapter.runIsolated({ ...request, cwd: '/home/me/repo' });
+  expect(JSON.parse(home.replyText)).toMatchObject({ fs: false, read: 'blocked', write: 'blocked' });
+  expect(read).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  const cwd = 'E:\\工作\\repo';
+  const mounted = await adapter.runIsolated({ ...request, cwd });
+  expect(JSON.parse(mounted.replyText)).toMatchObject({
+    cwd: '/mnt/e/工作/repo', fs: true, read: 'original', write: 'ok', mcpServers: [],
+  });
+  for (const op of [read, write]) {
+    expect(op).toHaveBeenCalledWith(cwd, expect.objectContaining({ path: 'E:\\工作\\repo\\note.txt' }),
+      expect.any(AbortSignal), { allowOutsideWorkspace: permissionMode === 'full_access' });
+  }
+}, 12_000);

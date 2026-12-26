@@ -51,28 +51,30 @@ it('quietly skips absent and invalid workspaces', async () => {
   expect(await collectGitEvidence(missing, await snapshotGit(missing))).toEqual({});
 });
 
-it('merges a trusted CLI run’s Git changes with its own evidence in the original thread', async () => {
-  const { createApp } = await import('../src/server.js');
-  const service = await createApp({
-    dbPath: ':memory:',
-    adapters: { codex_cli: { run: async () => {
-      await writeFile(join(repo, '测试 文件.txt'), 'edited by mock CLI\n');
-      return { replyText: 'done', evidence: { links: ['https://example.org/report'] } };
-    } } },
-  });
-  try {
-    const { agents, feed, orchestrator } = service.services;
-    agents.create({ displayName: 'code', adapterType: 'codex_cli', permissionMode: 'trust_workspace', workspacePath: repo });
-    const post = feed.createHumanPost({ body: '@code modify file' });
-    await orchestrator.waitForIdle();
-    expect(feed.getPost(post.id).comments[0]?.evidence).toMatchObject({
-      links: ['https://example.org/report'], filesChanged: ['测试 文件.txt'],
-      gitDiff: expect.stringContaining('+edited by mock CLI'),
+it.each(['trust_workspace', 'full_access'] as const)(
+  'merges a CLI run’s Git changes with its own evidence in the original thread in %s', async permissionMode => {
+    const { createApp } = await import('../src/server.js');
+    const service = await createApp({
+      dbPath: ':memory:',
+      adapters: { codex_cli: { run: async () => {
+        await writeFile(join(repo, '测试 文件.txt'), 'edited by mock CLI\n');
+        return { replyText: 'done', evidence: { links: ['https://example.org/report'] } };
+      } } },
     });
-  } finally {
-    await service.close();
-  }
-});
+    try {
+      const { agents, feed, orchestrator } = service.services;
+      agents.create({ displayName: 'code', adapterType: 'codex_cli', permissionMode, workspacePath: repo });
+      const post = feed.createHumanPost({ body: '@code modify file' });
+      await orchestrator.waitForIdle();
+      expect(feed.getPost(post.id).comments[0]?.evidence).toMatchObject({
+        links: ['https://example.org/report'], filesChanged: ['测试 文件.txt'],
+        gitDiff: expect.stringContaining('+edited by mock CLI'),
+      });
+    } finally {
+      await service.close();
+    }
+  },
+);
 
 it('reports unexpected edits in an isolated checkout without changing the approval mode', async () => {
   const { createApp } = await import('../src/server.js');
@@ -85,7 +87,8 @@ it('reports unexpected edits in an isolated checkout without changing the approv
   });
   try {
     const { worktrees, feed, orchestrator } = service.services;
-    await worktrees.create({ displayName: 'audit', adapterType: 'codex_cli', workspacePath: repo, worktreeEnabled: true });
+    await worktrees.create({ displayName: 'audit', adapterType: 'codex_cli', workspacePath: repo,
+      permissionMode: 'safe_approval', worktreeEnabled: true });
     const post = feed.createHumanPost({ body: '@audit review' });
     await orchestrator.waitForIdle();
     expect(feed.getPost(post.id).comments[0]).toMatchObject({

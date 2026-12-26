@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import { agent, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 
-let sessionId, mcp, bridge, responses;
+let sessionId, mcp, bridge, responses, fs;
 let turn = 0;
 const options = ['allow_always', 'reject_always', 'allow_once', 'reject_once'].map(kind =>
   ({ kind, optionId: 'option-' + kind, name: kind }));
@@ -28,7 +28,7 @@ async function rpc(method, params) {
 }
 const app = agent()
   .onRequest('initialize', ({ params }) => {
-    if (!params.clientCapabilities.fs.writeTextFile || !params.clientCapabilities.fs.readTextFile) throw Error('No fs');
+    fs = !!(params.clientCapabilities.fs?.writeTextFile && params.clientCapabilities.fs?.readTextFile);
     return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } };
   })
   .onRequest('session/new', ({ params }) => open(params))
@@ -45,21 +45,37 @@ const app = agent()
     const text = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
     const file = join(process.cwd(), 'note.txt');
     const write = (path, content) => client.request('fs/write_text_file', { sessionId, path, content });
-    const ask = async (kind, id) => {
+    const ask = async (kind, id, choices = options) => {
       const toolCall = { toolCallId: id, title: kind + ' note.txt', kind, locations: [{ path: file }] };
       if (prompt.includes('partial')) await update({ ...toolCall, sessionUpdate: 'tool_call' });
       const { outcome } = await client.request('session/request_permission', {
         sessionId, options: prompt.includes('persistent') && kind !== 'read'
-          ? options.filter(option => option.kind !== 'allow_once') : options,
+          ? options.filter(option => option.kind !== 'allow_once') : choices,
         toolCall: prompt.includes('partial') ? { toolCallId: id } : toolCall,
       });
       return outcome.optionId ?? outcome.outcome;
     };
+    if (prompt === 'permissions') {
+      const outside = join(process.cwd(), '..', 'outside.txt');
+      const read = path => client.request('fs/read_text_file', { sessionId, path }).then(r => r.content, () => 'blocked');
+      const save = path => write(path, 'changed').then(() => 'ok', () => 'blocked');
+      await text(JSON.stringify({
+        pid: process.pid, fs,
+        inspect: await ask('read', 'read'),
+        execute: await ask('execute', 'both'),
+        once: await ask('execute', 'once', options.filter(o => o.kind !== 'allow_always')),
+        always: await ask('execute', 'always', options.filter(o => o.kind !== 'allow_once')),
+        read: await read(file), write: await save(file),
+        readOutside: await read(outside), writeOutside: await save(outside),
+      }));
+      return { stopReason: 'end_turn' };
+    }
+    if (!fs) throw Error('No fs');
     const token = process.env.Z_MCP_TOKEN;
     if (token) process.stderr.write('credential=' + token + '\n');
     ++turn;
     await update({ sessionUpdate: 'tool_call', toolCallId: 'r', title: 'Inspect note', kind: 'read', status: 'pending' });
-    if (await ask('read', 'r') !== 'option-allow_once') throw Error('Read was not allowed once');
+    if (!['option-allow_once', 'option-allow_always'].includes(await ask('read', 'r'))) throw Error('Read was not allowed');
     await update({ sessionUpdate: 'tool_call_update', toolCallId: 'r', title: 'Read complete', status: 'completed' });
     await update({ sessionUpdate: 'plan', entries: [{ content: 'Check results', status: 'pending', priority: 'high' }] });
     const silent = prompt.includes('silence');
@@ -97,7 +113,7 @@ const app = agent()
         if (!silent) await text(choice + ' ');
         if (prompt.includes('unrelated')) {
           await text(await write(file, 'bad').then(() => 'wrote ', () => 'denied '));
-        } else if (choice === 'option-allow_once') {
+        } else if (choice === 'option-allow_once' || choice === 'option-allow_always') {
           const { content } = await client.request('fs/read_text_file', { sessionId, path: file });
           await write(file, content.trimEnd() + ' changed\n');
           if (prompt.includes('repeat')) await text(await write(file, 'bad').then(() => 'wrote ', () => 'denied '));

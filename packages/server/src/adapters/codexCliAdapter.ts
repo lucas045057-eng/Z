@@ -1,8 +1,15 @@
 import { z } from 'zod';
+import type { PermissionMode } from '@z/shared';
 import { type CliOptions, runCli } from '../utils/cliProcess.js';
 import { toWslPath } from '../utils/wsl.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
+
+const sandbox: Record<PermissionMode, string> = {
+  safe_approval: 'read-only',
+  trust_workspace: 'workspace-write',
+  full_access: 'danger-full-access',
+};
 
 const itemSchema = z.object({
   type: z.string(), text: z.string().optional(), command: z.string().optional(),
@@ -12,13 +19,15 @@ const itemSchema = z.object({
 export class CodexCliAdapter implements AgentAdapter {
   constructor(private readonly options: CliOptions = {}) {}
 
-  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+  async runIsolated({ agent, cwd, prompt, signal, permissionMode = 'safe_approval' }: IsolatedRunRequest): Promise<IsolatedRunResult> {
     const { model, reasoningEffort, serviceTier, wslDistro } = agent.adapterConfig;
     const args = ['exec'];
     if (model) args.push('-c', 'model=' + JSON.stringify(model));
     if (reasoningEffort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(reasoningEffort));
     if (serviceTier) args.push('-c', 'service_tier=' + JSON.stringify(serviceTier));
-    args.push('--ephemeral', '--ignore-rules', '-s', 'read-only', '-C', wslDistro ? toWslPath(cwd) : cwd,
+    args.push('--ephemeral');
+    if (permissionMode === 'safe_approval') args.push('--ignore-rules');
+    args.push('-s', sandbox[permissionMode], '-C', wslDistro ? toWslPath(cwd) : cwd,
       '--json', '--skip-git-repo-check', '-');
     let replyText = '';
     let failure = '';
@@ -40,7 +49,6 @@ export class CodexCliAdapter implements AgentAdapter {
 
   async run(ctx: AdapterRunContext): Promise<AdapterRunResult> {
     const input = cliInput(ctx);
-    const sandbox = ctx.permissionMode === 'safe_approval' ? 'read-only' : 'workspace-write';
     // Codex 0.172: keep configuration and workspace flags on the exec parent.
     const args = ['exec'];
     const { model, reasoningEffort, serviceTier } = ctx.agent.adapterConfig;
@@ -51,7 +59,7 @@ export class CodexCliAdapter implements AgentAdapter {
       args.push('-c', 'mcp_servers.z.url=' + JSON.stringify(ctx.mcp.url),
         '-c', 'mcp_servers.z.bearer_token_env_var="Z_MCP_TOKEN"');
     }
-    args.push('-s', sandbox, '-C', input.wslDistro ? toWslPath(input.cwd) : input.cwd);
+    args.push('-s', sandbox[ctx.permissionMode], '-C', input.wslDistro ? toWslPath(input.cwd) : input.cwd);
     let sessionRef = ctx.agent.sessionRef;
     if (sessionRef) args.push('resume', sessionRef);
     args.push('--json', '--skip-git-repo-check');

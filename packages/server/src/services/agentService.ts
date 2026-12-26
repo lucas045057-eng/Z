@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   AdapterConfigSchema, AdapterTypeSchema, AgentRunSchema, AgentSchema, ConversationTurnSchema,
   AutonomousAgentConfigSchema, CreateAgentInputSchema, LifecycleStatusSchema, ModelNameSchema, UpdateAgentInputSchema,
-  availableAgentHandle, inferProviderId, WorkRunSchema,
+  availableAgentHandle, inferProviderId, permissionRank, WorkRunSchema,
   type Agent, type AgentRun, type Attachment, type ConversationTurn, type CreateAgentInput, type LifecycleStatus,
   type AutonomousAgentConfigInput, type UpdateAgentInput,
 } from '@z/shared';
@@ -198,7 +198,7 @@ export class AgentService {
          worktree_enabled,worktree_path,worktree_branch,worktree_base_ref)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, this.handle(id, a.displayName, a.handle), a.displayName, a.avatar ?? '🤖', a.bio ?? '', a.category ?? 'general',
-        a.adapterType, a.workspacePath, a.permissionMode ?? 'safe_approval', this.sessionRef(a, id),
+        a.adapterType, a.workspacePath, a.permissionMode ?? 'full_access', this.sessionRef(a, id),
         a.systemPrompt ?? '', JSON.stringify(a.adapterConfig),
         a.cronExpr ?? null, a.cronPrompt ?? null, Number(a.cronEnabled ?? false),
         Number(a.cronCatchUpEnabled ?? true), now, now,
@@ -257,8 +257,9 @@ export class AgentService {
       (old.adapterType === 'acp' && (
         adapterConfig.command !== old.adapterConfig.command ||
         JSON.stringify(adapterConfig.args ?? []) !== JSON.stringify(old.adapterConfig.args ?? [])));
-    const revokedTrust = old.adapterType === 'acp' && old.permissionMode === 'trust_workspace'
-      && changes.permissionMode === 'safe_approval';
+    const nextMode = changes.permissionMode ?? old.permissionMode;
+    const revokedTrust = !changedAdapter && old.adapterType === 'acp'
+      && permissionRank(nextMode) < permissionRank(old.permissionMode);
     const executionChanged = moved || launchChanged || revokedTrust || binding !== undefined
       || (changes.sessionRef !== undefined && changes.sessionRef !== old.sessionRef);
     const changedBranch = changes.worktreeBranch !== undefined && changes.worktreeBranch !== old.worktreeBranch;
@@ -269,8 +270,10 @@ export class AgentService {
     }
     const tree = binding === undefined ? (old.worktreeEnabled ? old : null) : binding;
     if (tree && changes.sessionRef) throw new HttpError(400, '导入已有会话需沿用原工作目录');
-    const clearSession = changedAdapter || binding !== undefined || launchChanged || revokedTrust || (old.adapterType === 'acp' && moved);
-    const a = { ...old, ...(clearSession ? { sessionRef: null } : {}), ...changes, adapterType, adapterConfig, worktreeEnabled: !!tree };
+    const resetSession = changedAdapter || binding !== undefined || launchChanged || (old.adapterType === 'acp' && moved);
+    const a = { ...old, ...changes, adapterType, adapterConfig, worktreeEnabled: !!tree };
+    // A client echoing the old session must not restore an ACP allow_always grant after a downgrade.
+    if (revokedTrust || (resetSession && changes.sessionRef === undefined)) a.sessionRef = null;
     AgentSchema.parse(a);
     this.db.prepare(`UPDATE agents SET handle=?,display_name=?,avatar=?,bio=?,category=?,adapter_type=?,
         workspace_path=?,permission_mode=?,session_ref=?,system_prompt=?,adapter_config_json=?,

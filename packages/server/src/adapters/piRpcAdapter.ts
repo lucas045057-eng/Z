@@ -4,11 +4,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
+import type { PermissionMode } from '@z/shared';
 import { resolveManifestLaunch } from '../services/providerRegistry.js';
 import { cliEnvironment, killTree, resolveCommand, type CliOptions } from '../utils/cliProcess.js';
 import { resolveWslCommand, stripWslNotice, toWslPath, wslSpawnArgs } from '../utils/wsl.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AdapterRunContext, AdapterRunResult, AgentAdapter } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
+
+function piArgs(mode: PermissionMode) {
+  const { args } = resolveManifestLaunch('pi');
+  // --approve controls project configuration. Tool availability is set separately.
+  return mode === 'full_access' ? args.map(arg => arg === '--no-approve' ? '--approve' : arg) : args;
+}
 
 const state = z.object({ sessionFile: z.string().nullish(), sessionId: z.string().nullish() });
 const handled = z.object({ disposition: z.literal('handled') });
@@ -195,11 +202,13 @@ export class PiRpcAdapter implements AgentAdapter {
     });
   }
 
-  async runIsolated({ agent, signal, prompt, cwd }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+  async runIsolated({ agent, signal, prompt, cwd, permissionMode = 'safe_approval' }: IsolatedRunRequest): Promise<IsolatedRunResult> {
     signal.throwIfAborted();
     const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
-    const args = [...resolveManifestLaunch('pi').args, '--no-session', '--no-tools', '--no-extensions', '--no-mcp',
-      '--no-skills', '--no-prompt-templates', '--no-context-files'];
+    const args = [...piArgs(permissionMode), '--no-session'];
+    if (permissionMode === 'safe_approval') {
+      args.push('--no-tools', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-context-files');
+    }
     if (model) args.push('--model', model);
     if (reasoningEffort) args.push('--thinking', ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : 'xhigh');
     const child = await this.launch(cwd, signal, args, wslDistro);
@@ -212,14 +221,12 @@ export class PiRpcAdapter implements AgentAdapter {
     signal.throwIfAborted();
     const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
     const { cwd, stdin } = cliInput({ ...ctx, mcp: undefined, agent: { ...agent, systemPrompt: '' } });
-    const manifest = resolveManifestLaunch('pi');
-    const args = [...manifest.args];
+    const args = piArgs(ctx.permissionMode);
     if (model) args.push('--model', model);
     if (reasoningEffort) {
       args.push('--thinking', ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : 'xhigh');
     }
     if (agent.sessionRef) args.push('--session', wslDistro ? toWslPath(agent.sessionRef) : agent.sessionRef);
-    // --no-approve governs project configuration, not permission to call write and shell tools.
     if (ctx.permissionMode === 'safe_approval') args.push('--tools', 'read,grep,find,ls', '--no-mcp');
     let dir: string | undefined;
     try {

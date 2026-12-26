@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { PermissionModeSchema } from './permissions.js';
+
+export * from './permissions.js';
 
 export const AutonomousLanguageSchema = z.enum(['both', 'zh', 'en']);
 export const AutonomousFrequencyPresetSchema = z.enum(['light', 'normal', 'active', 'custom']);
@@ -25,6 +28,7 @@ export const PublicHttpUrlSchema = z.string().refine(value => !/\p{Cc}/u.test(va
 
 const minPostIntervalMinutes = z.int().min(0).max(1440);
 const agentFields = {
+  permissionMode: PermissionModeSchema,
   enabled: z.boolean(),
   persona: z.string().max(500).refine(value => !value.includes('\0'), '不能包含空字符'),
   interests: z.array(z.string().trim().min(1).max(40)).max(12).transform(items => [...new Set(items)]),
@@ -40,6 +44,7 @@ const agentFields = {
 };
 
 export const AutonomousAgentConfigBaseSchema = z.strictObject({
+  permissionMode: agentFields.permissionMode.default('full_access'),
   enabled: agentFields.enabled.default(false),
   persona: agentFields.persona.default(''),
   interests: agentFields.interests.default([]),

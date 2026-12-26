@@ -156,6 +156,50 @@ it.each(['codex', 'claude'] as const)('launches %s in WSL with Linux paths, no l
   expect(logs.join('')).not.toContain('wsl:');
 });
 
+it.each([
+  ['safe_approval', 'read-only'],
+  ['trust_workspace', 'workspace-write'],
+  ['full_access', 'danger-full-access'],
+] as const)('sets the Codex exec sandbox before resume for %s', async (permissionMode, sandbox) => {
+  const ctx = context();
+  ctx.agent.adapterType = 'codex_cli';
+  ctx.agent.sessionRef = 'existing-thread';
+  await new CodexCliAdapter({ executable: fixture('') }).run({ ...ctx, permissionMode });
+  const args: string[] = capture().args;
+  expect(args.slice(args.indexOf('-s'), args.indexOf('resume') + 2)).toEqual([
+    '-s', sandbox, '-C', root, 'resume', 'existing-thread',
+  ]);
+  expect(args.filter(arg => arg === '-s')).toHaveLength(1);
+});
+
+it.each([
+  ['safe_approval', 'plan'],
+  ['trust_workspace', 'acceptEdits'],
+  ['full_access', 'bypassPermissions'],
+] as const)('sets Claude tools for %s with and without MCP', async (permissionMode, mode) => {
+  const ctx = context();
+  const cli = new ClaudeCodeAdapter({ executable: fixture(''), tempDir: root });
+  for (const mcp of [ctx.mcp, undefined]) {
+    await cli.run({ ...ctx, permissionMode, mcp });
+    const { args, config } = capture() as { args: string[]; config: string | null };
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe(mode);
+    if (mode === 'plan') {
+      expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep,WebSearch,WebFetch,ExitPlanMode');
+    } else expect(args).not.toContain('--tools');
+    const allowed = mode === 'acceptEdits' ? ['Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch'] : [];
+    if (mcp && mode !== 'bypassPermissions') {
+      allowed.push('mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
+    }
+    expect(args.filter(arg => arg === '--allowedTools')).toHaveLength(allowed.length ? 1 : 0);
+    if (allowed.length) {
+      const start = args.indexOf('--allowedTools') + 1;
+      expect(args.slice(start, start + allowed.length)).toEqual(allowed);
+    }
+    expect(Boolean(config)).toBe(Boolean(mcp));
+    if (config) expect(existsSync(config)).toBe(false);
+  }
+});
+
 it.each([null, 'existing-thread'])('passes Codex model overrides to exec with session %s', async sessionRef => {
   const ctx = context();
   ctx.agent.adapterConfig = { model: 'custom/"model"', reasoningEffort: 'ultra', serviceTier: 'fast' };

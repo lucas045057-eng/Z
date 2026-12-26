@@ -204,7 +204,8 @@ it('injects equipped and invoked skills once per active post, comment or DM, ahe
   const base = skills.create({ name: '基础', content: '---\nname: 隐藏元数据\n---\n常驻规则' });
   skills.create({ name: 'Review', content: '审查步骤' });
   const { agent } = agents.create({
-    displayName: 'Jun', adapterType: 'codex_cli', workspacePath: dir, systemPrompt: '系统指令', skillIds: [base.id],
+    displayName: 'Jun', adapterType: 'codex_cli', workspacePath: dir, permissionMode: 'safe_approval',
+    systemPrompt: '系统指令', skillIds: [base.id],
   });
   const body = '/Review /基础 /review';
   const post = feed.createHumanPost({ body: '@jun ' + body });

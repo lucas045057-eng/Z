@@ -13,7 +13,9 @@ afterEach(async () => { await server?.close(); });
 
 async function setup(run: AgentAdapter['run'], deferStart = false) {
   server = await createApp({ dbPath: ':memory:', deferStart, adapters: { codex_cli: { run } } });
-  const { agent } = server.services.agents.create({ displayName: 'Jun', adapterType: 'codex_cli', workspacePath: process.cwd() });
+  const { agent } = server.services.agents.create({
+    displayName: 'Jun', adapterType: 'codex_cli', workspacePath: process.cwd(), permissionMode: 'safe_approval',
+  });
   const committed: ConversationTurn[] = [];
   vi.spyOn(server.services.sse, 'broadcast').mockImplementation(event => {
     if (event.type === 'turn.created' && !server.db.isTransaction) committed.push(event.data);

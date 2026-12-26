@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentSchema, AgentRunSchema, ConversationTurnSchema } from '@z/shared';
+import { AcpAdapter } from '../src/adapters/acpAdapter.js';
 import { createApp } from '../src/server.js';
 
 let server: Awaited<ReturnType<typeof createApp>>;
@@ -181,7 +182,9 @@ it('enforces local workspaces on creation and partial edits and disambiguates ge
     const response = await app.inject({ ...create, payload: { ...payload, workspacePath: process.cwd() } });
     expect(response.statusCode).toBe(201);
     const { agent } = response.json();
-    expect(AgentSchema.parse(agent).permissionMode).toBe('safe_approval');
+    expect(AgentSchema.parse(agent)).toMatchObject({
+      permissionMode: 'full_access', autonomous: { permissionMode: 'full_access', enabled: false },
+    });
     const rename = await app.inject({ method: 'PATCH', url: '/api/agents/' + agent.id,
       payload: { adapterType, displayName: 'Renamed' } });
     expect(rename.json()).toMatchObject({ displayName: 'Renamed', workspacePath: process.cwd(), handleAliases: [agent.handle] });
@@ -190,6 +193,40 @@ it('enforces local workspaces on creation and partial edits and disambiguates ge
   const agents = server.services.agents.list();
   expect(agents.map(a => a.handle)).toEqual(['renamed', 'renamed_2']);
   expect(agents.map(a => a.handleAliases)).toEqual([['work'], ['work_2']]);
+});
+
+it.each([
+  ['full_access', 'trust_workspace'],
+  ['full_access', 'safe_approval'],
+  ['trust_workspace', 'safe_approval'],
+] as const)('disposes the ACP session on downgrade from %s to %s, even if a patch echoes the session', (from, to) => {
+  const { agents } = server.services;
+  const { agent } = agents.create({
+    displayName: 'Buddy', adapterType: 'acp', adapterConfig: { command: 'buddy' }, workspacePath: process.cwd(),
+    permissionMode: from, sessionRef: 'saved', autonomous: { permissionMode: from },
+  });
+  const dispose = vi.spyOn(AcpAdapter.prototype, 'disposeAgent');
+  try {
+    expect(agents.update(agent.id, { autonomous: { permissionMode: to } }).sessionRef).toBe('saved');
+    expect(dispose).not.toHaveBeenCalled();
+    expect(agents.update(agent.id, { permissionMode: to, sessionRef: 'saved' })).toMatchObject({
+      sessionRef: null, permissionMode: to, autonomous: { permissionMode: to },
+    });
+    expect(dispose).toHaveBeenCalledExactlyOnceWith(agent.id);
+    agents.update(agent.id, { permissionMode: from });
+    expect(dispose).toHaveBeenCalledOnce();
+  } finally {
+    dispose.mockRestore();
+  }
+});
+
+it('honors an explicit session import for a different adapter while revoking ACP access', () => {
+  const { agents } = server.services;
+  const { agent } = agents.create({ displayName: 'Buddy', adapterType: 'acp', adapterConfig: { command: 'buddy' },
+    workspacePath: process.cwd(), sessionRef: 'old-acp-session' });
+  expect(agents.update(agent.id, {
+    adapterType: 'codex_cli', permissionMode: 'safe_approval', sessionRef: 'new-codex-thread',
+  })).toMatchObject({ adapterType: 'codex_cli', sessionRef: 'new-codex-thread' });
 });
 
 it('keeps custom handles until the name changes and preserves sessions and queued work across renames', async () => {

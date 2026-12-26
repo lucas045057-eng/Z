@@ -280,13 +280,16 @@ const agentColumns = `
   cron_expr, cron_prompt, cron_enabled, cron_catch_up_enabled,
   last_scheduled_slot, created_at, updated_at, worktree_enabled, worktree_path, worktree_branch, worktree_base_ref
 `;
-function rebuildAgents(version: 3 | 6 | 7): string {
+function rebuildAgents(version: 3 | 6 | 7 | 14): string {
+  const permission = version >= 14
+    ? "DEFAULT 'full_access' CHECK (permission_mode IN ('safe_approval', 'trust_workspace', 'full_access'))"
+    : "DEFAULT 'safe_approval' CHECK (permission_mode IN ('safe_approval', 'trust_workspace'))";
   const pi = version === 3 ? '' : ", 'pi_rpc'";
-  const adapters = version === 7 ? adaptersV7 : `'claude_code', 'codex_cli', 'openai_compat', 'external', 'acp', 'pty'${pi}`;
-  const sessions = version === 7 ? adaptersV7 : `'claude_code', 'codex_cli', 'acp'${pi}`;
-  const workspace = version === 7 ? "length(trim(coalesce(workspace_path, ''))) > 0"
+  const adapters = version >= 7 ? adaptersV7 : `'claude_code', 'codex_cli', 'openai_compat', 'external', 'acp', 'pty'${pi}`;
+  const sessions = version >= 7 ? adaptersV7 : `'claude_code', 'codex_cli', 'acp'${pi}`;
+  const workspace = version >= 7 ? "length(trim(coalesce(workspace_path, ''))) > 0"
     : `adapter_type NOT IN ('claude_code', 'codex_cli', 'acp', 'pty'${pi}) OR length(trim(coalesce(workspace_path, ''))) > 0`;
-  const columns = version === 7 ? agentColumns : agentColumns + ', external_token_hash, external_token_prefix';
+  const columns = version >= 7 ? agentColumns : agentColumns + ', external_token_hash, external_token_prefix';
   return `
   CREATE TABLE agents_new (
     id TEXT PRIMARY KEY NOT NULL,
@@ -299,13 +302,13 @@ function rebuildAgents(version: 3 | 6 | 7): string {
     lifecycle_status TEXT NOT NULL DEFAULT 'active' CHECK (lifecycle_status IN ('active', 'muted', 'archived')),
     runtime_status TEXT NOT NULL DEFAULT 'idle' CHECK (runtime_status IN ('idle', 'running', 'awaiting_approval', 'error')),
     workspace_path TEXT,
-    permission_mode TEXT NOT NULL DEFAULT 'safe_approval' CHECK (permission_mode IN ('safe_approval', 'trust_workspace')),
+    permission_mode TEXT NOT NULL ${permission},
     session_ref TEXT,
     segment_index INTEGER NOT NULL DEFAULT 1,
     rollover_summary TEXT NOT NULL DEFAULT '',
     system_prompt TEXT NOT NULL DEFAULT '',
     adapter_config_json TEXT NOT NULL DEFAULT '{}',
-    ${version === 7 ? '' : 'external_token_hash TEXT, external_token_prefix TEXT,'}
+    ${version >= 7 ? '' : 'external_token_hash TEXT, external_token_prefix TEXT,'}
     cron_expr TEXT,
     cron_prompt TEXT,
     cron_enabled INTEGER NOT NULL DEFAULT 0 CHECK (cron_enabled IN (0, 1)),
@@ -326,7 +329,7 @@ function rebuildAgents(version: 3 | 6 | 7): string {
   ALTER TABLE agents_new RENAME TO agents;
   CREATE UNIQUE INDEX agents_cli_session ON agents(adapter_type, session_ref)
     WHERE adapter_type IN (${sessions}) AND session_ref IS NOT NULL;
-  ${version === 7 ? '' : 'CREATE INDEX agents_by_token ON agents(external_token_hash) WHERE external_token_hash IS NOT NULL;'}
+  ${version >= 7 ? '' : 'CREATE INDEX agents_by_token ON agents(external_token_hash) WHERE external_token_hash IS NOT NULL;'}
   ${feedTriggers}
 `;
 }
@@ -633,7 +636,25 @@ const migrations = [
     CREATE INDEX agent_skills_by_skill ON agent_skills(skill_id);
   ` },
   { version: 13, sql: migrateAutonomousV13 },
+  { version: 14, sql: rebuildAgents(14) },
 ];
+
+function migrateAgentPermissions(db: DatabaseSync, sql: string): void {
+  // The swap recreates the built-in objects. Preserve additional agent indexes and triggers too.
+  const extraObjects = db.prepare(`SELECT sql FROM sqlite_schema
+    WHERE tbl_name='agents' AND type IN ('index', 'trigger') AND sql IS NOT NULL
+    AND name NOT IN ('agents_cli_session', 'agents_search_insert', 'agents_search_update')
+    ORDER BY rowid`).all();
+  // Views and triggers on other tables still reference agents between DROP and RENAME.
+  const legacy = db.prepare('PRAGMA legacy_alter_table').get()?.legacy_alter_table;
+  if (!legacy) db.exec('PRAGMA legacy_alter_table = ON');
+  try {
+    db.exec(sql);
+  } finally {
+    if (!legacy) db.exec('PRAGMA legacy_alter_table = OFF');
+  }
+  for (const { sql: definition } of extraObjects) db.exec(String(definition));
+}
 
 export function runMigrations(db: DatabaseSync, throughVersion = Infinity): void {
   // SQLite ignores foreign_keys inside a transaction. Dropping agents with enforcement
@@ -660,7 +681,8 @@ export function runMigrations(db: DatabaseSync, throughVersion = Infinity): void
         continue;
       }
       if (version === 7) checkLegacyRows(db);
-      db.exec(sql);
+      if (version === 14) migrateAgentPermissions(db, sql);
+      else db.exec(sql);
       if (version === 5) backfillPostTags(db);
       if (version >= 3 && db.prepare('PRAGMA foreign_key_check').get()) {
         throw new Error(`Foreign key violation after migration v${version}`);

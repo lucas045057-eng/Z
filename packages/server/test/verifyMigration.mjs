@@ -41,7 +41,9 @@ function verify(db) {
     delete agent.external_token_prefix;
   }
   runMigrations(db);
-  assert.equal(version(), 13);
+  assert.equal(version(), 14);
+  const permission = db.prepare("SELECT dflt_value FROM pragma_table_info('agents') WHERE name='permission_mode'").get();
+  assert.equal(permission.dflt_value, "'full_access'");
   if (from < 8) assert.equal(db.prepare('SELECT count(*) AS total FROM unread_chat_replies').get().total, 0);
   if (from < 9) assert.equal(db.prepare('SELECT count(*) AS total FROM agent_handle_aliases').get().total, 0);
   if (from < 10) assert.equal(db.prepare('SELECT count(*) AS total FROM seen_approvals').get().total, 0);

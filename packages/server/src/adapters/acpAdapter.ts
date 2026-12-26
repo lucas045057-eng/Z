@@ -2,23 +2,38 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import {
-  client, ndJsonStream, PROTOCOL_VERSION, RequestError, type ClientConnection, type NewSessionRequest,
+  client, ndJsonStream, PROTOCOL_VERSION, RequestError,
+  type ClientCapabilities, type ClientConnection, type NewSessionRequest,
 } from '@agentclientprotocol/sdk';
 import type { Agent } from '@z/shared';
 import { AcpBridge } from '../mcp/acpBridge.js';
 import { applyProviderDefaults, resolveProviderCommand } from '../services/providerRegistry.js';
-import { readAcpFile } from '../utils/acpFiles.js';
+import { readAcpFile, writeAcpFile } from '../utils/acpFiles.js';
 import { cliEnvironment, killOrphans, killTree } from '../utils/cliProcess.js';
 import {
   fromWslPath, isPosixPath, isWindowsDrivePath, resolveWslCommand, stripWslNotice, toWslPath, wslSpawnArgs,
 } from '../utils/wsl.js';
-import { AcpTurn, checkAcpRegion } from './acpTurn.js';
+import { AcpTurn, acpAllowOption, checkAcpRegion } from './acpTurn.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AdapterRunContext, AgentAdapter } from './agentAdapter.js';
 import { cliInput } from './cliInput.js';
 
 function key(agent: Agent) {
   const { command, args = [], providerId, model, wslDistro } = agent.adapterConfig;
   return JSON.stringify([agent.id, agent.workspacePath, command, args, providerId, model, wslDistro, agent.segmentIndex]);
+}
+
+function fileCapabilities(cwd: string, wslDistro?: string): ClientCapabilities {
+  return wslDistro && isPosixPath(cwd) ? {} : { fs: { readTextFile: true, writeTextFile: true } };
+}
+
+function hostPath(cwd: string, path: string, wslDistro?: string) {
+  if (!wslDistro) return path;
+  if (isWindowsDrivePath(cwd)) {
+    if (!isPosixPath(path)) return path;
+    const mapped = fromWslPath(path);
+    if (mapped) return mapped;
+  }
+  throw new Error('WSL 内部文件需由 Linux CLI 直接访问');
 }
 
 function spawnPeer(cwd: string, command: string, args: string[], env: NodeJS.ProcessEnv, wslDistro?: string) {
@@ -64,10 +79,13 @@ class AcpEntry {
       })
       .onRequest('session/request_permission', ({ params, signal }) =>
         this.active(params.sessionId).requestPermission(params, signal))
-      .onRequest('fs/read_text_file', ({ params, signal }) =>
-        readAcpFile(cwd, { ...params, path: this.hostPath(params.path) }, AbortSignal.any([signal, this.active(params.sessionId).signal])))
+      .onRequest('fs/read_text_file', ({ params, signal }) => {
+        const turn = this.active(params.sessionId);
+        return readAcpFile(cwd, { ...params, path: hostPath(cwd, params.path, wslDistro) },
+          AbortSignal.any([signal, turn.signal]), turn.fileOptions);
+      })
       .onRequest('fs/write_text_file', ({ params, signal }) =>
-        this.active(params.sessionId).write({ ...params, path: this.hostPath(params.path) }, signal))
+        this.active(params.sessionId).write({ ...params, path: hostPath(cwd, params.path, wslDistro) }, signal))
       .connect(stream);
     const fail = (error: Error) => this.connection.close(error);
     child.on('error', fail);
@@ -83,16 +101,6 @@ class AcpEntry {
 
   redact(text: string) { return text.replaceAll(this.bridge.secret, '[redacted]'); }
 
-  private hostPath(path: string) {
-    if (!this.wslDistro) return path;
-    if (isWindowsDrivePath(this.cwd)) {
-      if (!isPosixPath(path)) return path;
-      const mapped = fromWslPath(path);
-      if (mapped) return mapped;
-    }
-    throw new Error('WSL 内部文件需由 Linux CLI 直接访问');
-  }
-
   private active(sessionId: string) {
     if (!this.turn || this.turn.signal.aborted || sessionId !== this.sessionId) throw new Error('ACP 会话未运行');
     return this.turn;
@@ -102,8 +110,7 @@ class AcpEntry {
     const peer = this.connection.agent;
     const init = await peer.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: this.wslDistro && isPosixPath(this.cwd)
-        ? {} : { fs: { readTextFile: true, writeTextFile: true } },
+      clientCapabilities: fileCapabilities(this.cwd, this.wslDistro),
       clientInfo: { name: 'z', title: 'Z', version: '0.1.0' },
     });
     if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('不支持此 ACP 协议版本');
@@ -167,7 +174,9 @@ export class AcpAdapter implements AgentAdapter {
       && entry.sessionId === agent.sessionRef) return entry;
   }
 
-  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+  async runIsolated({
+    agent, cwd, prompt, signal, permissionMode = 'safe_approval',
+  }: IsolatedRunRequest): Promise<IsolatedRunResult> {
     signal.throwIfAborted();
     const binding = applyProviderDefaults({ adapterType: agent.adapterType, adapterConfig: agent.adapterConfig });
     const { command, args = [], wslDistro } = binding.adapterConfig;
@@ -180,20 +189,34 @@ export class AcpAdapter implements AgentAdapter {
     let sessionId: string | undefined;
     let replyText = '';
     let diagnostic = '';
-    const deny = async (): Promise<never> => { throw new RequestError(-32000, '自主活动禁止访问本地文件'); };
+    const automatic = permissionMode === 'trust_workspace' || permissionMode === 'full_access';
+    const fileOptions = { allowOutsideWorkspace: permissionMode === 'full_access' };
+    const active = (id: string) => automatic && !!sessionId && id === sessionId && !signal.aborted;
+    const filePath = (id: string, path: string) => {
+      if (!active(id)) throw new RequestError(-32000, '自主活动禁止访问本地文件');
+      return hostPath(cwd, path, wslDistro);
+    };
     const connection = client()
       .onNotification('session/update', ({ params }) => {
         const { update } = params;
         if (sessionId && params.sessionId === sessionId && update.sessionUpdate === 'agent_message_chunk'
           && update.content.type === 'text') replyText += update.content.text;
       })
-      .onRequest('session/request_permission', async ({ params }) => {
-        const reject = params.options.find(option => option.kind === 'reject_once');
-        return reject ? { outcome: { outcome: 'selected' as const, optionId: reject.optionId } }
+      .onRequest('session/request_permission', async ({ params, signal: requestSignal }) => {
+        const choice = active(params.sessionId) && !requestSignal.aborted
+          ? acpAllowOption(params.options, permissionMode, permissionMode)
+          : params.options.find(option => option.kind === 'reject_once');
+        return choice ? { outcome: { outcome: 'selected' as const, optionId: choice.optionId } }
           : { outcome: { outcome: 'cancelled' as const } };
       })
-      .onRequest('fs/read_text_file', deny)
-      .onRequest('fs/write_text_file', deny)
+      .onRequest('fs/read_text_file', ({ params, signal: requestSignal }) =>
+        readAcpFile(cwd, { ...params, path: filePath(params.sessionId, params.path) },
+          AbortSignal.any([signal, requestSignal]), fileOptions))
+      .onRequest('fs/write_text_file', async ({ params, signal: requestSignal }) => {
+        await writeAcpFile(cwd, { ...params, path: filePath(params.sessionId, params.path) },
+          AbortSignal.any([signal, requestSignal]), fileOptions);
+        return {};
+      })
       .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
     const fail = (error: Error) => connection.close(error);
     child.on('error', fail);
@@ -206,7 +229,9 @@ export class AcpAdapter implements AgentAdapter {
     signal.addEventListener('abort', abort, { once: true });
     try {
       const peer = connection.agent;
-      const init = await peer.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+      const init = await peer.request('initialize', {
+        protocolVersion: PROTOCOL_VERSION, clientCapabilities: automatic ? fileCapabilities(cwd, wslDistro) : {},
+      });
       if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('不支持此 ACP 协议版本');
       const created = await peer.request('session/new', { cwd: wslDistro ? toWslPath(cwd) : cwd, mcpServers: [] });
       sessionId = created.sessionId;

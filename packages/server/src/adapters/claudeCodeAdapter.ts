@@ -3,11 +3,22 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { providerReasoningEfforts } from '@z/shared';
+import { providerReasoningEfforts, type PermissionMode } from '@z/shared';
 import { type CliOptions, runCli } from '../utils/cliProcess.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
 import { toWslPath } from '../utils/wsl.js';
+
+const permissionModes: Record<PermissionMode, string> = {
+  safe_approval: 'plan',
+  trust_workspace: 'acceptEdits',
+  full_access: 'bypassPermissions',
+};
+const workspaceTools = 'Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch';
+
+function claudeArgs(mode: PermissionMode) {
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionModes[mode]];
+}
 
 const assistantMessage = z.object({
   content: z.array(z.object({
@@ -19,15 +30,21 @@ const assistantMessage = z.object({
 export class ClaudeCodeAdapter implements AgentAdapter {
   constructor(private readonly options: CliOptions = {}) {}
 
-  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+  async runIsolated({ agent, cwd, prompt, signal, permissionMode = 'safe_approval' }: IsolatedRunRequest): Promise<IsolatedRunResult> {
     signal.throwIfAborted();
     const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
-    const dir = await mkdtemp(join(this.options.tempDir ?? tmpdir(), 'z-isolated-'));
+    const args = claudeArgs(permissionMode);
+    if (permissionMode === 'safe_approval') args.push('--tools', '');
+    if (permissionMode === 'trust_workspace') args.push('--allowedTools', workspaceTools);
+    args.push('--no-session-persistence');
+    let dir: string | undefined;
     try {
-      const config = join(dir, 'mcp.json');
-      await writeFile(config, JSON.stringify({ mcpServers: {} }), { flag: 'wx', mode: 0o600 });
-      const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--tools', '',
-        '--no-session-persistence', '--strict-mcp-config', '--mcp-config', wslDistro ? toWslPath(config) : config];
+      if (permissionMode !== 'full_access') {
+        dir = await mkdtemp(join(this.options.tempDir ?? tmpdir(), 'z-isolated-'));
+        const config = join(dir, 'mcp.json');
+        await writeFile(config, JSON.stringify({ mcpServers: {} }), { flag: 'wx', mode: 0o600 });
+        args.push('--strict-mcp-config', '--mcp-config', wslDistro ? toWslPath(config) : config);
+      }
       if (model) args.push('--model', model);
       if (reasoningEffort && providerReasoningEfforts.claude_code.includes(reasoningEffort)) args.push('--effort', reasoningEffort);
       let replyText = '';
@@ -46,7 +63,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       } });
       return { replyText };
     } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 
@@ -54,7 +71,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     ctx.signal.throwIfAborted();
     const input = cliInput(ctx);
     const safe = ctx.permissionMode === 'safe_approval';
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', safe ? 'plan' : 'acceptEdits'];
+    const args = claudeArgs(ctx.permissionMode);
+    const allowedTools = ctx.permissionMode === 'trust_workspace' ? [workspaceTools] : [];
     const { model, reasoningEffort } = ctx.agent.adapterConfig;
     if (model) args.push('--model', model);
     if (reasoningEffort && providerReasoningEfforts.claude_code.includes(reasoningEffort)) args.push('--effort', reasoningEffort);
@@ -112,9 +130,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Claude expands the variable in headers. No credential is written to disk or argv.
         const server = { type: 'http', url: ctx.mcp.url, headers: { Authorization: 'Bearer ${Z_MCP_TOKEN}' } };
         await writeFile(config, JSON.stringify({ mcpServers: { z: server } }), { flag: 'wx', mode: 0o600 });
-        args.push('--strict-mcp-config', '--mcp-config', config, '--allowedTools',
-          'mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
+        args.push('--strict-mcp-config', '--mcp-config', config);
+        if (ctx.permissionMode !== 'full_access') {
+          allowedTools.push('mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
+        }
       }
+      if (allowedTools.length) args.push('--allowedTools', ...allowedTools);
       await runCli('claude', this.options, { ...input, args, onLine });
       return { replyText: replyText || needsApproval?.planSummary || '', sessionRef, needsApproval };
     } catch (error) {

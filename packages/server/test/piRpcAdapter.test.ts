@@ -76,6 +76,20 @@ async function start(ctx: AdapterRunContext, linger = false) {
   return { child, sent, emit, state, answer, result, file, args, options, kill };
 }
 
+it.each([
+  ['safe_approval', ['--no-approve', '--tools', 'read,grep,find,ls', '--no-mcp']],
+  ['trust_workspace', ['--no-approve']],
+  ['full_access', ['--approve']],
+] as const)('selects Pi project and tool permissions for %s', async (permissionMode, flags) => {
+  const ctx = context();
+  ctx.agent.systemPrompt = '';
+  const { args, state, emit, result } = await start({ ...ctx, permissionMode });
+  state();
+  emit({ type: 'agent_settled' });
+  await result;
+  expect(args).toEqual(['--mode', 'rpc', ...flags]);
+});
+
 it('waits for state, streams LF-framed updates and persists the settled reply after a retry', async () => {
   const ctx = context();
   ctx.skills = [{ id: 's', name: '审阅', slug: 'review', content: '先检查边界条件' }];

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { inferProviderId } from '@z/shared';
+import { inferProviderId, permissionRank, type PermissionMode } from '@z/shared';
 import type {
   RequestPermissionRequest, RequestPermissionResponse, SessionUpdate, ToolCallUpdate, WriteTextFileRequest,
 } from '@agentclientprotocol/sdk';
@@ -9,6 +9,16 @@ import type { AdapterRunContext } from './agentAdapter.js';
 
 const cancelled: RequestPermissionResponse = { outcome: { outcome: 'cancelled' } };
 const readOnly = new Set(['read', 'search', 'fetch']);
+
+export function acpAllowOption(
+  options: RequestPermissionRequest['options'], mode: PermissionMode, persistentMode: PermissionMode,
+) {
+  const once = options.find(option => option.kind === 'allow_once');
+  // A temporary override must not leave an elevated grant in the work session.
+  const always = mode !== 'safe_approval' && permissionRank(persistentMode) >= permissionRank(mode)
+    ? options.find(option => option.kind === 'allow_always') : undefined;
+  return mode === 'full_access' ? always ?? once : once ?? always;
+}
 
 function targetPaths(tool: ToolCallUpdate) {
   const paths = new Set<string>();
@@ -37,9 +47,13 @@ export class AcpTurn {
   private permissionQueue = Promise.resolve();
   private readonly end = new AbortController();
   readonly signal: AbortSignal;
+  readonly fileOptions;
+  private readonly automatic;
 
   constructor(private readonly ctx: AdapterRunContext, private readonly cwd: string, private readonly secret: string) {
     this.signal = AbortSignal.any([ctx.signal, this.end.signal]);
+    this.fileOptions = { allowOutsideWorkspace: ctx.permissionMode === 'full_access' };
+    this.automatic = ctx.permissionMode === 'trust_workspace' || ctx.permissionMode === 'full_access';
   }
 
   close() { this.end.abort(); }
@@ -107,15 +121,11 @@ export class AcpTurn {
     const { options } = request;
     const toolCall = { ...this.tools.get(request.toolCall.toolCallId), ...request.toolCall };
     this.tools.set(toolCall.toolCallId, toolCall);
-    const trust = this.ctx.permissionMode === 'trust_workspace';
-    const persistentTrust = this.ctx.agent.permissionMode === 'trust_workspace';
-    const once = options.find(option => option.kind === 'allow_once');
-    const allow = once ?? (trust && persistentTrust
-      ? options.find(option => option.kind === 'allow_always') : undefined);
+    const allow = acpAllowOption(options, this.ctx.permissionMode, this.ctx.agent.permissionMode);
     const reject = options.find(option => option.kind === 'reject_once');
     const select = (option?: typeof allow): RequestPermissionResponse => !option || signal.aborted || this.signal.aborted
       ? cancelled : { outcome: { outcome: 'selected', optionId: option.optionId } };
-    if (!allow || trust || readOnly.has(toolCall.kind ?? '')) return Promise.resolve(select(allow));
+    if (!allow || this.automatic || readOnly.has(toolCall.kind ?? '')) return Promise.resolve(select(allow));
 
     const pending = this.permissionQueue.then(async () => {
       const combined = AbortSignal.any([this.signal, signal]);
@@ -142,10 +152,10 @@ export class AcpTurn {
   }
 
   async write(request: WriteTextFileRequest, signal: AbortSignal) {
-    if (this.ctx.permissionMode !== 'trust_workspace' && !this.writes.delete(this.writeKey(request.path))) {
+    if (!this.automatic && !this.writes.delete(this.writeKey(request.path))) {
       throw new Error('本次写入未经审批');
     }
-    await writeAcpFile(this.cwd, request, AbortSignal.any([this.signal, signal]));
+    await writeAcpFile(this.cwd, request, AbortSignal.any([this.signal, signal]), this.fileOptions);
     return {};
   }
 }

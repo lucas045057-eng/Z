@@ -25,7 +25,7 @@ beforeEach(async () => {
   } } });
   await server.app.listen({ host: '127.0.0.1', port: 0 });
   agentId = server.services.agents.create({
-    displayName: 'cli', adapterType: 'claude_code', workspacePath: process.cwd(),
+    displayName: 'cli', adapterType: 'claude_code', workspacePath: process.cwd(), permissionMode: 'safe_approval',
   }).agent.id;
 });
 afterEach(async () => { finish(); await server.close(); });

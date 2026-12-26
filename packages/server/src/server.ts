@@ -108,7 +108,10 @@ export async function createApp(options: AppOptions = {}) {
     if (agent.lifecycleStatus === 'archived' && agent.adapterType === 'acp') void orchestrator.stopAgent(agent.id);
   }, id => { void releaseWorkspace(id); });
   const skills = new SkillService(db, sse, ids => agents.notifySkillsChanged(ids));
-  const worktrees = new WorktreeService(db, agents, dataDir, releaseWorkspace);
+  const worktrees = new WorktreeService(db, agents, dataDir, async id => {
+    // Removing a checkout must wait for any ephemeral writer to leave it too.
+    await Promise.all([releaseWorkspace(id), autonomous.preempt(id)]);
+  });
   const feed = new FeedService(db, agents, sse, event => {
     autonomous.preempt(event.run.agentId);
     orchestrator.wake();

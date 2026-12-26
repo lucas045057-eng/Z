@@ -14,7 +14,7 @@ import { documentExcerpts, referencedDocuments } from './documentText.js';
 import { type ApprovalService, PlanSchema } from './approvalService.js';
 import type { FeedService } from './feedService.js';
 import { runLog } from './runLog.js';
-import { insertQueuedRun, isDirectMessageRun, recordTurn, type QueuedRunInput } from './runQueue.js';
+import { insertQueuedRun, isDirectMessageRun, isWorkspaceChanging, recordTurn, type QueuedRunInput } from './runQueue.js';
 import type { SkillService } from './skillService.js';
 import type { SseHub } from './sseHub.js';
 import type { WorktreeService } from './worktreeService.js';
@@ -69,7 +69,7 @@ export class RunOrchestrator {
   }
 
   isBusy(agentId: string): boolean {
-    return this.active.has(agentId) || this.rollovers.has(agentId) ||
+    return this.active.has(agentId) || this.rollovers.has(agentId) || isWorkspaceChanging(this.db, agentId) ||
       Boolean(this.db.prepare("SELECT 1 FROM agent_runs WHERE agent_id=? AND status IN ('queued','running') LIMIT 1").get(agentId));
   }
 
@@ -200,7 +200,7 @@ export class RunOrchestrator {
       const executionCwd = agent.worktreeEnabled ? await this.worktrees.ensureReady(agent, signal) : agent.workspacePath;
       const { wslDistro } = agent.adapterConfig;
       const gitCwd = hostWorkspacePath(executionCwd, wslDistro);
-      const captureGit = agent.adapterType === 'acp' || agent.worktreeEnabled || permissionMode === 'trust_workspace';
+      const captureGit = agent.adapterType === 'acp' || agent.worktreeEnabled || permissionMode !== 'safe_approval';
       const before = captureGit && gitCwd ? await snapshotGit(gitCwd, signal) : undefined;
       signal.throwIfAborted();
       const adapter = this.adapters[agent.adapterType];

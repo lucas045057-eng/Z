@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import { AutonomousAgentConfigInputSchema, AutonomousAgentConfigSchema, defaultAutonomousAgentConfig } from './autonomous.js';
+import { PermissionModeSchema } from './permissions.js';
 import { HandleSchema } from './text.js';
+
+export * from './permissions.js';
 
 export const LifecycleStatusSchema = z.enum(['active', 'muted', 'archived']);
 export const RuntimeStatusSchema = z.enum(['idle', 'running', 'awaiting_approval', 'error']);
 export const ProviderIdSchema = z.enum(['claude_code', 'codex', 'antigravity', 'kimi_code', 'codebuddy', 'pi']);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 export const AdapterTypeSchema = z.enum(['claude_code', 'codex_cli', 'acp', 'pi_rpc']);
-export const PermissionModeSchema = z.enum(['safe_approval', 'trust_workspace']);
 export const AgentCategorySchema = z.enum(['work', 'info', 'general']);
 export const ReasoningEffortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 export const ServiceTierSchema = z.enum(['default', 'fast']);
@@ -18,7 +20,6 @@ export type ServiceTier = z.infer<typeof ServiceTierSchema>;
 export type LifecycleStatus = z.infer<typeof LifecycleStatusSchema>;
 export type RuntimeStatus = z.infer<typeof RuntimeStatusSchema>;
 export type AdapterType = z.infer<typeof AdapterTypeSchema>;
-export type PermissionMode = z.infer<typeof PermissionModeSchema>;
 
 export const providerReasoningEfforts: Record<ProviderId, ReasoningEffort[]> = {
   claude_code: ['low', 'medium', 'high', 'xhigh', 'max'],

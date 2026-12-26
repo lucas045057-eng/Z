@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PermissionModeSchema, permissionRank, defaultAutonomousAgentConfig,
   extractHashtags, CreateAgentListInputSchema, UpdateAgentListInputSchema, CreateBookmarkInputSchema,
   NotificationsResponseSchema, TrendingTagSchema, DetectedProviderSchema, ProviderIdSchema, inferProviderId,
   AdapterTypeSchema, AgentSchema, AppSettingsPublicSchema, ApprovalDecisionInputSchema,
@@ -411,9 +412,20 @@ describe('public events', () => {
 });
 
 describe('autonomous activity', () => {
+  it('uses the same ordered permissions for work and autonomous runs', () => {
+    expect(PermissionModeSchema.options).toEqual(['safe_approval', 'trust_workspace', 'full_access']);
+    expect(PermissionModeSchema.options.map(permissionRank)).toEqual([0, 1, 2]);
+    expect(defaultAutonomousAgentConfig().permissionMode).toBe('full_access');
+    for (const permissionMode of PermissionModeSchema.options) {
+      const patch = { permissionMode, autonomous: { permissionMode } };
+      expect(UpdateAgentInputSchema.parse(patch)).toEqual(patch);
+    }
+    expect(UpdateAgentInputSchema.safeParse({ autonomous: { permissionMode: 'allow_all' } }).success).toBe(false);
+  });
+
   it('defaults legacy agents but keeps patches partial and deduplicates trimmed inputs', () => {
     expect(AgentSchema.parse(agent).autonomous).toEqual({
-      enabled: false, persona: '', interests: [], sources: [], language: 'both', allowWeb: true,
+      enabled: false, permissionMode: 'full_access', persona: '', interests: [], sources: [], language: 'both', allowWeb: true,
       activeStart: '08:00', activeEnd: '23:30', frequencyPreset: 'normal',
       maxWakeupsPerDay: 4, maxPostsPerDay: 2, minPostIntervalMinutes: null,
     });

@@ -71,12 +71,14 @@ it('runs one FIFO per agent, overlaps agents and never routes agent-authored men
     return { replyText: '@a @b done' };
   });
   const posts = ['@a 1', '@a 2', '@b 3'].map(body => feed.createHumanPost({ body }));
-  await vi.waitFor(() => expect(started).toEqual(['@a 1', '@b 3']));
+  // Independent agents may finish their Git snapshots in either order.
+  await vi.waitFor(() => expect([...started].sort()).toEqual(['@a 1', '@b 3']));
   expect(agents.get(a).runtimeStatus).toBe('running');
   expect(agents.get(b).runtimeStatus).toBe('running');
   expect(agents.runs(a).map(run => run.status)).toEqual(['queued', 'running']);
   releases.get('@a 1')!();
-  await vi.waitFor(() => expect(started).toEqual(['@a 1', '@b 3', '@a 2']));
+  await vi.waitFor(() => expect(started).toHaveLength(3));
+  expect(started[2]).toBe('@a 2');
   releases.get('@a 2')!();
   releases.get('@b 3')!();
   await orchestrator.waitForIdle();
