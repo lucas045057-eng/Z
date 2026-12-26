@@ -172,6 +172,29 @@ const submit = () => fireEvent.click(screen.getByRole('button', { name: '创建 
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const worktree = () => screen.getByLabelText('启用独立 Git Worktree 分支目录');
 
+it.each([
+  ['safe_approval', /只读.*审批/, 'trust_workspace'],
+  ['trust_workspace', /修改工作区文件.*执行命令/, 'full_access'],
+  ['full_access', /本机命令.*工作区以外.*无需审批/, 'safe_approval'],
+] as const)('新建时执行权限默认完全访问，切换到 %s 后与自主活动权限分别提交', async (mode, description, autonomousMode) => {
+  const { onCreated, payload } = openPicker([wsl]);
+  fireEvent.click(await screen.findByRole('button', { name: /Codex · WSL/ }));
+  await screen.findByRole('option', { name: /Garden Pro/ });
+  const select = screen.getByLabelText('执行权限');
+  expect(select).toHaveValue('full_access');
+  expect(select).toHaveAccessibleDescription(/工作区以外.*无需审批/);
+  if (mode === 'full_access') change('执行权限', 'safe_approval');
+  change('执行权限', mode);
+  expect(select).toHaveAccessibleDescription(description);
+  fireEvent.click(screen.getByLabelText('启用自主活动（AI 朋友圈）'));
+  change('自主活动权限', autonomousMode);
+  expect(select).toHaveValue(mode);
+  change('工作目录', '/home/user/proj');
+  submit();
+  await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+  expect(payload()).toMatchObject({ permissionMode: mode, autonomous: { enabled: true, permissionMode: autonomousMode } });
+});
+
 it('创建时选择常驻技能包会保留未保存提示，继续编辑后随表单提交', async () => {
   const { onCreated, payload } = openPicker([wsl]);
   fireEvent.click(await screen.findByRole('button', { name: /Codex · WSL/ }));

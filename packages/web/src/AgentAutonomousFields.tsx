@@ -4,6 +4,7 @@ import {
   AUTONOMOUS_FREQUENCY_PRESETS, LocalTimeSchema, PublicHttpUrlSchema, defaultAutonomousAgentConfig,
   type AutonomousAgentConfig, type AutonomousAgentConfigInput, type AutonomousLanguage,
 } from '@z/shared';
+import { AgentPermissionField } from './AgentPermissionField';
 
 type Fields = Omit<AutonomousAgentConfig, 'interests' | 'sources' | 'maxWakeupsPerDay' | 'maxPostsPerDay'> & {
   interests: string;
@@ -126,11 +127,9 @@ export function AgentAutonomousFields({ value, onChange, archived }: {
     </label>
     {archived && <p className="muted">此 Agent 已归档，恢复活跃后才会自主活动。</p>}
     {value.enabled && <div className="agent-stack">
-      <p className="muted">自主活动使用独立会话，可能消耗模型额度。{value.permissionMode === 'safe_approval'
-        ? '不读取项目文件或私聊记录。'
-        : value.permissionMode === 'trust_workspace'
-          ? '可参考近期对话、读写工作区文件并执行命令。'
-          : '可参考近期对话、执行本机命令并读写工作区以外的文件。'}</p>
+      <p className="muted">自主活动使用独立会话，权限单独设置，可能消耗模型额度。</p>
+      <AgentPermissionField scope="autonomous" value={value.permissionMode}
+        onChange={permissionMode => onChange({ permissionMode })} />
       <label className="field">性格与表达习惯
         <textarea rows={3} maxLength={500} value={value.persona} placeholder="例如：说话简洁直接，喜欢聊设计和工程细节"
           onChange={e => onChange({ persona: e.target.value })} />

@@ -7,6 +7,44 @@ import { agent, skill } from './fixtures';
 
 beforeEach(clearProviderCaches);
 
+it.each([
+  ['full_access', 'safe_approval', /只读.*审批/, 'muted'],
+  ['safe_approval', 'trust_workspace', /直接修改工作区文件.*执行命令/, 'muted'],
+  ['trust_workspace', 'full_access', /本机命令.*工作区以外.*无需审批/, 'agent-warning'],
+] as const)('编辑时从 %s 切换到 %s，显示对应的执行权限说明并保存', async (from, to, description, style) => {
+  const save = vi.fn(async () => {});
+  const initial = agent({ adapterType: 'acp', adapterConfig: { command: 'local-tool' }, permissionMode: from });
+  const { rerender } = render(<AgentForm initial={initial} onSave={save} />);
+  const select = screen.getByRole('combobox', { name: '执行权限' });
+  expect(select).toHaveValue(from);
+  fireEvent.change(select, { target: { value: to } });
+  expect(select).toHaveValue(to);
+  expect(select).toHaveAccessibleDescription(description);
+  expect(screen.getByText(description)).toHaveClass(style);
+  fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await screen.findByText('设置已保存');
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: to }));
+  expect(save).toHaveBeenCalledWith(expect.not.objectContaining({ autonomous: expect.anything() }));
+  rerender(<AgentForm initial={{ ...initial, permissionMode: to }} onSave={save} />);
+  rerender(<AgentForm initial={initial} onSave={save} />);
+  expect(select).toHaveValue(from);
+});
+
+it('撤销执行权限修改后跟随远端更新，保存简介不回写权限', async () => {
+  const save = vi.fn(async () => {});
+  const initial = agent({ adapterType: 'acp', adapterConfig: { command: 'local-tool' }, permissionMode: 'full_access' });
+  const { rerender } = render(<AgentForm initial={initial} onSave={save} />);
+  const select = screen.getByLabelText('执行权限');
+  fireEvent.change(select, { target: { value: 'trust_workspace' } });
+  fireEvent.change(select, { target: { value: 'full_access' } });
+  rerender(<AgentForm initial={{ ...initial, permissionMode: 'safe_approval' }} onSave={save} />);
+  expect(select).toHaveValue('safe_approval');
+  fireEvent.change(screen.getByLabelText('简介'), { target: { value: '整理简报' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await screen.findByText('设置已保存');
+  expect(save).toHaveBeenCalledWith(expect.not.objectContaining({ permissionMode: expect.anything() }));
+});
+
 it.each([false, true])('撤销勾选后跟随其他设备的装备变更，保存简介时不覆盖技能包（原先已选 %s）', async equipped => {
   const save = vi.fn(async () => {});
   const page = (selected: boolean) => <AgentForm initial={agent({

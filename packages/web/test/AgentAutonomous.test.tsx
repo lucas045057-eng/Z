@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { defaultAutonomousAgentConfig, type Agent, type AutonomousStatus } from '@z/shared';
+import { defaultAutonomousAgentConfig, type Agent, type AutonomousStatus, type PermissionMode } from '@z/shared';
 import { AgentForm } from '../src/AgentForm';
 import { AgentProfile } from '../src/AgentProfile';
 import { PostCard } from '../src/PostCard';
@@ -22,9 +22,15 @@ it('新建时自主活动默认关闭，独立于定时，收起后保留并保�
     onSave={save} onEdit={edit} />);
   const box = screen.getByLabelText(toggle);
   expect(box).not.toBeChecked();
+  expect(screen.queryByLabelText('自主活动权限')).toBeNull();
   expect(screen.queryByLabelText('性格与表达习惯')).toBeNull();
   fireEvent.click(box);
   expect(edit).toHaveBeenCalled();
+  const permission = screen.getByRole('combobox', { name: '自主活动权限' });
+  expect(permission).toHaveValue('full_access');
+  expect(within(permission).getAllByRole('option').map(option => option.textContent)).toEqual([
+    '安全审批模式（严格隔离）', '工作区信任模式', '完全访问模式',
+  ]);
   expect(screen.getByLabelText('启用定时')).not.toBeChecked();
   expect(screen.getByText(/模型.*额度|模型.*配额/)).toBeVisible();
   change('性格与表达习惯', '喜欢聊工程细节');
@@ -44,9 +50,60 @@ it('新建时自主活动默认关闭，独立于定时，收起后保留并保�
   click('创建 Agent');
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
     cronEnabled: false, autonomous: expect.objectContaining({
-      enabled: false, persona: '喜欢聊工程细节', interests: ['前端', '设计', 'AI 工具'], sources: [source], language: 'zh',
+      enabled: false, permissionMode: 'full_access', persona: '喜欢聊工程细节',
+      interests: ['前端', '设计', 'AI 工具'], sources: [source], language: 'zh',
     }),
   })));
+});
+
+it.each([
+  ['full_access', 'safe_approval', /不读取项目文件或私聊记录/, 'muted'],
+  ['safe_approval', 'trust_workspace', /近期对话.*读写工作区文件.*执行命令/, 'muted'],
+  ['trust_workspace', 'full_access', /近期对话.*本机命令.*工作区以外/, 'agent-warning'],
+] as const)('设置中自主活动权限从 %s 切换到 %s，收起后保留选择并只提交权限', async (from, to, description, style) => {
+  const save = vi.fn(async () => {});
+  const initial = { ...current, autonomous: { ...enabled, permissionMode: from } };
+  render(<AgentForm initial={initial} onSave={save} />);
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue(from);
+  change('自主活动权限', to);
+  expect(screen.getByLabelText('自主活动权限')).toHaveAccessibleDescription(description);
+  expect(screen.getByText(description)).toHaveClass(style);
+  fireEvent.click(screen.getByLabelText(toggle));
+  expect(screen.queryByLabelText('自主活动权限')).toBeNull();
+  fireEvent.click(screen.getByLabelText(toggle));
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue(to);
+  expect(screen.getByLabelText('执行权限')).toHaveValue(current.permissionMode);
+  click('保存设置');
+  await screen.findByText('设置已保存');
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ autonomous: { permissionMode: to } }));
+  expect(save).toHaveBeenCalledWith(expect.not.objectContaining({ permissionMode: expect.anything() }));
+});
+
+it('编辑资料时自主活动权限可撤销，切换后更新警告并只提交所选权限', async () => {
+  const fetcher = vi.fn(async (_path: string, _options?: RequestInit) =>
+    Response.json({ ...current, autonomous: { ...enabled, permissionMode: 'trust_workspace' } }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<AgentProfile agent={current} onAgent={vi.fn()} runs={[]}>动态列表</AgentProfile>);
+  click('编辑资料');
+  const save = screen.getByRole('button', { name: '保存资料' });
+  const warning = /近期对话.*本机命令.*工作区以外/;
+  expect(screen.getByText(warning)).toHaveClass('agent-warning');
+  expect(screen.getByText(warning).querySelector('svg')).toHaveAttribute('width', '18');
+  change('自主活动权限', 'safe_approval');
+  expect(screen.queryByText(warning)).toBeNull();
+  expect(screen.getByText(/不读取项目文件或私聊记录/)).toHaveClass('muted');
+  change('自主活动权限', 'full_access');
+  expect(screen.getByText(warning)).toHaveClass('agent-warning');
+  expect(save).toBeDisabled();
+  change('自主活动权限', 'trust_workspace');
+  fireEvent.click(screen.getByLabelText(toggle));
+  fireEvent.click(screen.getByLabelText(toggle));
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue('trust_workspace');
+  expect(screen.getByText(/近期对话.*读写工作区文件/)).toHaveClass('muted');
+  fireEvent.click(save);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(fetcher).toHaveBeenCalledWith('/api/agents/a1', expect.objectContaining({ method: 'PATCH' }));
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ autonomous: { permissionMode: 'trust_workspace' } });
 });
 
 it('切换档位会填入每日上限，自定义次数、零间隔与跨午夜时段可保存', async () => {
@@ -98,22 +155,32 @@ it('发帖超过唤醒次数或存在无效网址时阻止提交，按原始行�
 
 it('撤销自主活动修改后跟随远端配置，保存不回写无关字段，成功后重置草稿', async () => {
   const save = vi.fn(async () => {});
-  const page = (persona: string) => <AgentForm initial={{ ...current, autonomous: { ...enabled, persona } }} onSave={save} />;
-  const { rerender } = render(page('简洁'));
+  const page = (persona: string, permissionMode: PermissionMode) => <AgentForm
+    initial={{ ...current, autonomous: { ...enabled, persona, permissionMode } }} onSave={save} />;
+  const { rerender } = render(page('简洁', 'full_access'));
+  change('自主活动权限', 'safe_approval');
+  change('自主活动权限', 'full_access');
   change('性格与表达习惯', '改写');
   change('性格与表达习惯', '简洁');
   change('简介', '产品设计');
-  rerender(page('远端更新'));
+  rerender(page('远端更新', 'trust_workspace'));
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue('trust_workspace');
   expect(screen.getByLabelText('性格与表达习惯')).toHaveValue('远端更新');
   click('保存设置');
   await screen.findByText('设置已保存');
   expect(save).toHaveBeenCalledWith(expect.not.objectContaining({ autonomous: expect.anything() }));
+  change('自主活动权限', 'safe_approval');
   change('性格与表达习惯', '只聊设计');
+  rerender(page('其他设备修改', 'full_access'));
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue('safe_approval');
   fireEvent.click(screen.getByLabelText(toggle));
   click('保存设置');
   await screen.findByText('设置已保存');
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autonomous: { enabled: false, persona: '只聊设计' } }));
-  rerender(page('再次同步'));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+    autonomous: { enabled: false, permissionMode: 'safe_approval', persona: '只聊设计' },
+  }));
+  rerender(page('再次同步', 'trust_workspace'));
+  expect(screen.getByLabelText('自主活动权限')).toHaveValue('trust_workspace');
   expect(screen.getByLabelText('性格与表达习惯')).toHaveValue('再次同步');
 });
 

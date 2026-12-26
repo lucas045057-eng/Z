@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { GitBranch, History, ShieldAlert, Sparkles } from 'lucide-react';
+import { GitBranch, History, Sparkles } from 'lucide-react';
 import {
-  CreateAgentInputSchema, PermissionModeSchema, UpdateAgentInputSchema, inferProviderId,
-  type Agent, type CreateAgentInput, type ProviderId, type Skill,
+  CreateAgentInputSchema, UpdateAgentInputSchema, inferProviderId,
+  type Agent, type CreateAgentInput, type PermissionMode, type ProviderId, type Skill,
 } from '@z/shared';
 import { api, errorText } from './api';
 import { AgentIdentityFields, preventAgentSubmitOnEnter, type IdentityDraft } from './AgentIdentity';
+import { AgentPermissionField } from './AgentPermissionField';
 import { AgentTaskFields, useAgentTasks } from './AgentTaskFields';
 import { AgentAutonomousFields, useAgentAutonomous } from './AgentAutonomousFields';
 import { ModelPicker, type ModelFields } from './ModelPicker';
@@ -90,7 +91,9 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     ? editing && initial.worktreeEnabled && isolationDraft !== false && /^\/mnt\/[a-zA-Z](?:\/|$)/.test(workspace.trim())
     : isolationDraft ?? initial.worktreeEnabled ?? false;
   const creatingBranch = worktreeEnabled && (!editing || !initial.worktreeEnabled);
-  const [permission, setPermission] = useState(initial.permissionMode ?? 'full_access');
+  const [permissionDraft, setPermissionDraft] = useState<PermissionMode>();
+  const savedPermission = initial.permissionMode ?? 'full_access';
+  const permission = permissionDraft ?? savedPermission;
   const [skillIdsDraft, setSkillIdsDraft] = useState<string[]>();
   const skillIds = (skillIdsDraft ?? initial.skillIds ?? []).filter(id => skills.some(skill => skill.id === id));
   const tasks = useAgentTasks(initial);
@@ -132,7 +135,8 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     const fields: CreateAgentInput = {
       adapterType: type, displayName: read('displayName'), avatar: read('avatar'),
       bio: read('bio'), ...tasks.input, ...autonomous.input,
-      workspacePath: workspace.trim(), permissionMode: permission,
+      workspacePath: workspace.trim(),
+      ...((!editing || permission !== savedPermission) && { permissionMode: permission }),
       ...(submitSkills && { skillIds }),
       ...(sessionType && { sessionRef: read('session') || null }),
       ...(providerId && { adapterConfig: { providerId, wslDistro, model: model?.trim(), reasoningEffort, serviceTier } }),
@@ -160,6 +164,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
       setIdentity({});
       setManualWorkspace(undefined);
       setIsolationDraft(undefined);
+      setPermissionDraft(undefined);
       setSkillIdsDraft(undefined);
       setModelDraft({});
       setSaved(true);
@@ -224,18 +229,8 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
         setSession(selected);
         if (selected) setIsolationDraft(false);
       }} />}
-      <label className="field">执行权限
-        <select value={permission} onChange={e => setPermission(PermissionModeSchema.parse(e.target.value))}>
-          <option value="safe_approval">安全审批模式</option>
-          <option value="trust_workspace">工作区信任模式</option>
-          <option value="full_access">完全访问模式</option>
-        </select>
-      </label>
-      {permission === 'safe_approval'
-        ? <p className="muted">先只读分析，修改前由你审批方案。</p>
-        : <p className="agent-warning"><ShieldAlert size={18} />{permission === 'full_access'
-          ? 'Agent 可直接执行本机命令并读写工作区以外的文件，无需审批。'
-          : 'Agent 可直接修改工作区文件并执行命令。请只对可信的项目开启。'}</p>}
+      <AgentPermissionField scope="execution" value={permission}
+        onChange={mode => setPermissionDraft(mode === savedPermission ? undefined : mode)} />
       <fieldset className="agent-schedule skill-picker">
         <legend>
           <Sparkles size={16} aria-hidden="true" />常驻技能包
