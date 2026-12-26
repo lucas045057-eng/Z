@@ -110,3 +110,128 @@ it('切换监听地址失败时保留原状态并显示错误', async () => {
   expect(toggle).not.toBeChecked();
   expect(onSettings).not.toHaveBeenCalled();
 });
+
+it('本机可暂停自主活动、调整配额并配置搜索，保存时只提交朋友圈设置', async () => {
+  const changes = { paused: true, dailyPostLimit: 8, minPostIntervalMinutes: 60, searchProvider: 'tavily' as const };
+  const next = { ...settings, autonomous: { ...settings.autonomous, ...changes, hasSearchApiKey: true } };
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({ ...next, ...credentials }));
+  vi.stubGlobal('fetch', fetcher);
+  const { user, onSettings } = openModal(true, settings);
+  const pause = screen.getByRole('switch', { name: '全局暂停所有 Agent 自主活动' });
+  expect(pause).not.toBeChecked();
+  await user.click(pause);
+  expect(pause).toBeChecked();
+  const limit = screen.getByLabelText('全站每日自主发帖上限');
+  const interval = screen.getByLabelText('同一 Agent 默认发帖最小间隔（分钟）');
+  expect(limit).toHaveValue(5);
+  expect(interval).toHaveValue(180);
+  await user.clear(limit);
+  await user.type(limit, '8');
+  await user.clear(interval);
+  await user.type(interval, '60');
+  await user.selectOptions(screen.getByRole('combobox', { name: '可选联网搜索服务' }), 'tavily');
+  const key = screen.getByLabelText('API Key');
+  expect(key).toHaveAttribute('type', 'password');
+  await user.type(key, 'new-key');
+  await user.click(screen.getByRole('button', { name: '关闭' }));
+  await user.click(screen.getByRole('button', { name: '继续编辑' }));
+  expect(fetcher).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  await waitFor(() => expect(onSettings).toHaveBeenCalledWith(next));
+  expect(fetcher).toHaveBeenCalledWith('/api/settings', expect.objectContaining({ method: 'PATCH' }));
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+    autonomous: { ...changes, searchApiKey: 'new-key' },
+  });
+  expect(screen.queryByDisplayValue('new-key')).toBeNull();
+});
+
+it('局域网可暂停和更新配额，已有搜索配置也不展示或回传搜索字段', async () => {
+  const current = { ...settings, autonomous: { ...settings.autonomous, searchProvider: 'brave' as const,
+    searchBaseUrl: 'https://search.example.org', hasSearchApiKey: true } };
+  const changes = { paused: true, dailyPostLimit: 0, minPostIntervalMinutes: 1440 };
+  const next = { ...current, autonomous: { ...current.autonomous, ...changes } };
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(next));
+  vi.stubGlobal('fetch', fetcher);
+  const { user, onSettings } = openModal(false, current);
+  expect(screen.getByText('仅在电脑本机可配置外部搜索服务与密钥')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'AI 朋友圈' }));
+  expect(screen.queryByRole('combobox', { name: '可选联网搜索服务' })).toBeNull();
+  expect(screen.queryByLabelText('API Key')).toBeNull();
+  expect(screen.queryByLabelText('SearXNG 地址')).toBeNull();
+  expect(screen.queryByRole('button', { name: '清除密钥' })).toBeNull();
+  await user.click(screen.getByRole('switch', { name: '全局暂停所有 Agent 自主活动' }));
+  const limit = screen.getByLabelText('全站每日自主发帖上限');
+  const interval = screen.getByLabelText('同一 Agent 默认发帖最小间隔（分钟）');
+  await user.clear(limit);
+  await user.type(limit, '0');
+  await user.clear(interval);
+  await user.type(interval, '1440');
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  await waitFor(() => expect(onSettings).toHaveBeenCalledWith(next));
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ autonomous: changes });
+});
+
+it('留空保持已配置的搜索密钥，切换到 SearXNG 时仅提交地址与服务', async () => {
+  const current = { ...settings, autonomous: { ...settings.autonomous, searchProvider: 'brave' as const,
+    hasSearchApiKey: true } };
+  const changes = { searchProvider: 'searxng', searchBaseUrl: 'https://search.example.org' };
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({
+    ...current, autonomous: { ...current.autonomous, ...changes },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  const { user } = openModal(true, current);
+  expect(screen.getByPlaceholderText('已配置，留空保持不变')).toHaveValue('');
+  await user.selectOptions(screen.getByRole('combobox', { name: '可选联网搜索服务' }), 'searxng');
+  expect(screen.queryByLabelText('API Key')).toBeNull();
+  await user.type(screen.getByLabelText('SearXNG 地址'), changes.searchBaseUrl);
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  await screen.findByText('朋友圈设置已保存');
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ autonomous: changes });
+});
+
+it('清除密钥需保存才生效，同时停用依赖密钥的服务', async () => {
+  const current = { ...settings, autonomous: { ...settings.autonomous, searchProvider: 'tavily' as const,
+    hasSearchApiKey: true } };
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(settings));
+  vi.stubGlobal('fetch', fetcher);
+  const { user } = openModal(true, current);
+  await user.click(screen.getByRole('button', { name: '清除密钥' }));
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: '取消清除' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  await screen.findByText('朋友圈设置已保存');
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+    autonomous: { searchProvider: 'none', searchApiKey: null },
+  });
+});
+
+it('撤销暂停修改后跟随其他设备的新状态，不会误提交恢复活动', async () => {
+  const user = userEvent.setup();
+  const page = (paused: boolean) => <SettingsModal isLoopback onClose={vi.fn()} onSettings={vi.fn()}
+    settings={{ ...settings, autonomous: { ...settings.autonomous, paused } }} />;
+  const { rerender } = render(page(false));
+  const pause = screen.getByRole('switch', { name: '全局暂停所有 Agent 自主活动' });
+  await user.click(pause);
+  await user.click(pause);
+  rerender(page(true));
+  expect(pause).toBeChecked();
+  expect(screen.getByRole('button', { name: '保存朋友圈设置' })).toBeDisabled();
+});
+
+it('更换密钥所属的搜索服务时须提供新密钥，避免将旧密钥发给另一家服务', async () => {
+  const initial = { ...settings, autonomous: { ...settings.autonomous, searchProvider: 'tavily' as const, hasSearchApiKey: true } };
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({
+    ...initial, autonomous: { ...initial.autonomous, searchProvider: 'brave' },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  const { user } = openModal(true, initial);
+  await user.selectOptions(screen.getByLabelText('可选联网搜索服务'), 'brave');
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  expect(fetcher).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText('API Key'), 'brave-key');
+  await user.click(screen.getByRole('button', { name: '保存朋友圈设置' }));
+  await screen.findByText('朋友圈设置已保存');
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+    autonomous: { searchProvider: 'brave', searchApiKey: 'brave-key' },
+  });
+});

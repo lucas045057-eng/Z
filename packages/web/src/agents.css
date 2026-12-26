@@ -272,6 +272,11 @@
   .agent-schedule > label input:disabled { opacity: .55; }
 }
 .agent-schedule .agent-stack { margin-top: 12px; }
+.autonomous-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 12px;
+}
 .agent-schedule .btn { font-size: 13px; padding-inline: 10px; }
 .agent-schedule .btn[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: #b7dafe; }
 .agent-warning {

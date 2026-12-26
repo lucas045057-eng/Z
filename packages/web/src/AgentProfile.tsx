@@ -1,6 +1,7 @@
-import type { AdapterConfig, Agent, AgentRun, LifecycleStatus, Skill, UpdateAgentInput } from '@z/shared';
-import { useState, type ReactNode } from 'react';
+import type { AdapterConfig, Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill, UpdateAgentInput } from '@z/shared';
+import { useRef, useState, type ReactNode } from 'react';
 import { FileText, Folder, GitBranch, MessageCircle, MessageSquarePlus, Pencil, ShieldQuestion, Sparkles, Square } from 'lucide-react';
+import { AgentAutonomousStatus } from './AgentAutonomousStatus';
 import { AgentConversation } from './AgentConversation';
 import { AgentForm } from './AgentForm';
 import { AgentProfileEditor } from './AgentIdentity';
@@ -19,6 +20,8 @@ interface ProfileProps {
   skills?: Skill[];
   onAgent: (agent: Agent) => void;
   runs: AgentRun[];
+  autonomousStatus?: AutonomousStatus;
+  autonomousRevision?: number;
   metrics?: { posts: number; comments: number; hasMore: boolean };
   children: ReactNode;
 }
@@ -125,7 +128,8 @@ function configPatch(agent: Agent, next?: AdapterConfig): UpdateAgentInput['adap
   };
 }
 
-function AgentSettings({ agent, agents, skills, onAgent }: Pick<ProfileProps, 'agent' | 'agents' | 'skills' | 'onAgent'>) {
+function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus, autonomousRevision }:
+  Omit<ProfileProps, 'children' | 'metrics'>) {
   const path = '/api/agents/' + encodeURIComponent(agent.id);
   const [rolling, setRolling] = useState(false);
   const [error, setError] = useState('');
@@ -148,6 +152,8 @@ function AgentSettings({ agent, agents, skills, onAgent }: Pick<ProfileProps, 'a
   }
 
   return <div className="agent-stack">
+    {agent.autonomous?.enabled && <AgentAutonomousStatus key={agent.id} agent={agent} busy={rolling || runs.some(isLiveRun)}
+      liveStatus={autonomousStatus} revision={autonomousRevision} />}
     <section className="card agent-panel agent-stack">
       <h2>基本设置</h2>
       <AgentForm initial={agent} agents={agents} skills={skills} onSave={async ({ adapterType, adapterConfig, ...settings }) => {
@@ -170,18 +176,27 @@ function AgentSettings({ agent, agents, skills, onAgent }: Pick<ProfileProps, 'a
   </div>;
 }
 
-export function AgentProfile({ agent, agents, skills, onAgent, runs, metrics, children }: ProfileProps) {
+export function AgentProfile({ agent, agents, skills, onAgent, runs, metrics, children, autonomousStatus, autonomousRevision }: ProfileProps) {
   const [tab, setTab] = useState<typeof tabs[number]>('动态');
+  const tabList = useRef<HTMLDivElement>(null);
+  function updated(next: Agent) {
+    onAgent(next);
+    if (!agent.autonomous?.enabled && next.autonomous?.enabled) {
+      setTab('设置');
+      requestAnimationFrame(() => tabList.current?.scrollIntoView?.({ block: 'center' }));
+    }
+  }
   return <>
-    <ProfileHeader agent={agent} agents={agents} skills={skills} onAgent={onAgent} runs={runs} metrics={metrics} />
-    <div className="tabs agent-tabs" role="tablist" aria-label="Agent 主页">
+    <ProfileHeader agent={agent} agents={agents} skills={skills} onAgent={updated} runs={runs} metrics={metrics} />
+    <div ref={tabList} className="tabs agent-tabs" role="tablist" aria-label="Agent 主页">
       {tabs.map(label => <button key={label} role="tab" aria-selected={tab === label}
         onClick={() => setTab(label)}>{label}</button>)}
     </div>
     <div role="tabpanel" aria-label={tab}>
       {tab === '动态' ? children : tab === '绑定对话'
         ? <AgentConversation agent={agent} runs={runs} />
-        : <AgentSettings agent={agent} agents={agents} skills={skills} onAgent={onAgent} />}
+        : <AgentSettings agent={agent} agents={agents} skills={skills} onAgent={updated} runs={runs}
+            autonomousStatus={autonomousStatus} autonomousRevision={autonomousRevision} />}
     </div>
   </>;
 }

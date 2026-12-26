@@ -1,5 +1,5 @@
 import { extractHashtags } from '@z/shared';
-import type { Agent, AgentList, AgentRun, AppSettingsPublic, ChatDetail, ChatSummary, FeedTab,
+import type { Agent, AgentList, AgentRun, AppSettingsPublic, AutonomousStatus, ChatDetail, ChatSummary, FeedTab,
   NotificationsResponse, Post, Skill, SseEvent, Todo } from '@z/shared';
 import { updateWork, type WorkItem } from './work';
 
@@ -31,6 +31,7 @@ export interface Garden extends Counts {
   seenNotificationIds?: ReadonlySet<string>;
   nextCursor: string | null;
   runs: Record<string, AgentRun>;
+  autonomousByAgent?: Record<string, AutonomousStatus>;
   work: WorkItem[];
   runLogs: Record<string, string>;
 }
@@ -205,7 +206,7 @@ export function applyEvent(state: Garden, event: SseEvent): Garden {
       return { ...state, chats };
     }
     case 'autonomous.status':
-      return state;
+      return { ...state, autonomousByAgent: { ...state.autonomousByAgent, [event.data.agentId]: event.data } };
     case 'settings.updated':
       return { ...state, settings: event.data };
     case 'attention.count':

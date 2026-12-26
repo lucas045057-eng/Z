@@ -88,6 +88,7 @@ export function useGarden(view: View, showWork: boolean) {
   const [paging, setPaging] = useState(false);
   const [revision, setRevision] = useState(0);
   const [activityRevision, setActivityRevision] = useState(0);
+  const [autonomousRevision, setAutonomousRevision] = useState(0);
   const [notificationsRevision, setNotificationsRevision] = useState(0);
   const [bookmarksRevision, setBookmarksRevision] = useState(0);
   const pageCount = useRef(1);
@@ -101,6 +102,10 @@ export function useGarden(view: View, showWork: boolean) {
   const onEvent = useCallback((event: SseEvent) => {
     if (event.type === 'post.created' || event.type === 'post.updated' || event.type === 'comment.created') {
       setActivityRevision(n => n + 1);
+    }
+    // Another Agent's autonomous post also changes the site-wide daily total.
+    if (event.type === 'settings.updated' || (event.type === 'post.created' && event.data.source === 'autonomous')) {
+      setAutonomousRevision(n => n + 1);
     }
     if (affectsNotifications(event)) setNotificationsRevision(n => n + 1);
     if (event.type === 'bookmark.updated') setBookmarksRevision(n => n + 1);
@@ -192,5 +197,5 @@ export function useGarden(view: View, showWork: boolean) {
   }
   return { state, onEvent, onCounts, offline, error, refresh, paging, more,
     notificationsRevision: notificationsRevision + revision, bookmarksRevision: bookmarksRevision + revision,
-    profileRevision: activityRevision + revision, ...indexes };
+    profileRevision: activityRevision + revision, autonomousRevision: autonomousRevision + revision, ...indexes };
 }

@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import type { AgentList, AuthStatus } from '@z/shared';
 import { ChevronDown, ChevronLeft, CloudOff, Plus } from 'lucide-react';
 import { AuthGate } from './AuthGate';
-import { AgentProfile } from './AgentProfile';
 import { CreateAgentModal } from './CreateAgentModal';
 import { EmptyState } from './EmptyState';
 import { AgentLinks, Header, SearchBox, useDesktop } from './Header';
@@ -16,6 +15,7 @@ import { Avatar, Modal } from './ui';
 import { TodoPanel } from './TodoPanel';
 import { useGarden } from './useGarden';
 
+const AgentProfile = lazy(() => import('./AgentProfile').then(module => ({ default: module.AgentProfile })));
 const NotificationsPage = lazy(() => import('./NotificationsPage').then(module => ({ default: module.NotificationsPage })));
 const BookmarksPage = lazy(() => import('./BookmarksPage').then(module => ({ default: module.BookmarksPage })));
 const ListsPage = lazy(() => import('./ListsPage').then(module => ({ default: module.ListsPage })));
@@ -170,6 +170,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
     content = <TagPage tag={view.tag} agents={agents} skills={state.skills} onEvent={onEvent}>{sheet}</TagPage>;
   } else if (profile) {
     content = <AgentProfile key={profile.id} agent={profile} agents={agents} skills={state.skills} runs={runs} metrics={metrics}
+      autonomousStatus={state.autonomousByAgent?.[profile.id]} autonomousRevision={garden.autonomousRevision}
       onAgent={data => onEvent({ type: 'agent.updated', data })}>{sheet}</AgentProfile>;
   } else {
     content = view.postId ? sheet : missing;

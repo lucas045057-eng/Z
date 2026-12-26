@@ -6,6 +6,7 @@ import {
 import { api, errorText } from './api';
 import { AgentIdentityFields, preventAgentSubmitOnEnter, type IdentityDraft } from './AgentIdentity';
 import { AgentTaskFields, useAgentTasks } from './AgentTaskFields';
+import { AgentAutonomousFields, useAgentAutonomous } from './AgentAutonomousFields';
 import { ModelPicker, type ModelFields } from './ModelPicker';
 import { Link } from './navigation';
 import { agentToolLabel, Avatar, ModalExit, providerIconPath } from './ui';
@@ -92,6 +93,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
   const [skillIdsDraft, setSkillIdsDraft] = useState<string[]>();
   const skillIds = (skillIdsDraft ?? initial.skillIds ?? []).filter(id => skills.some(skill => skill.id === id));
   const tasks = useAgentTasks(initial);
+  const autonomous = useAgentAutonomous(initial);
   const [modelDraft, setModelDraft] = useState<ModelFields>({});
   const { model, reasoningEffort, serviceTier } = { ...config, ...modelDraft };
   const [saving, setSaving] = useState(false);
@@ -119,16 +121,16 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     if (saving || uploading) return;
     const data = new FormData(event.currentTarget);
     const read = (name: string) => String(data.get(name) ?? '').trim();
-    const scheduleError = tasks.validate();
-    if (scheduleError) {
-      setError(scheduleError);
+    const invalid = tasks.validate() ?? autonomous.validate();
+    if (invalid) {
+      setError(invalid);
       return;
     }
     const submitSkills = editing ? skillIdsDraft !== undefined && skillsChanged(skillIds) : skillIds.length > 0;
     // Only submit editable fields. In particular, never replay a stale session after rollover.
     const fields: CreateAgentInput = {
       adapterType: type, displayName: read('displayName'), avatar: read('avatar'),
-      bio: read('bio'), ...tasks.input,
+      bio: read('bio'), ...tasks.input, ...autonomous.input,
       workspacePath: workspace.trim(), permissionMode: permission,
       ...(submitSkills && { skillIds }),
       ...(sessionType && { sessionRef: read('session') || null }),
@@ -153,6 +155,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     try {
       await onSave(fields);
       tasks.reset();
+      autonomous.reset();
       setIdentity({});
       setManualWorkspace(undefined);
       setIsolationDraft(undefined);
@@ -166,10 +169,11 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     }
   }
 
-  return <form className="agent-form" onSubmit={save} onChange={event => {
-    if (event.target instanceof HTMLInputElement && event.target.type === 'search') return;
-    changed();
-  }} onKeyDown={preventAgentSubmitOnEnter}>
+  return <form className="agent-form" onSubmit={save} onKeyDown={preventAgentSubmitOnEnter}
+    onInvalid={() => setError(autonomous.validate() ?? '')} onChange={event => {
+      if (event.target instanceof HTMLInputElement && event.target.type === 'search') return;
+      changed();
+    }}>
     <fieldset className="agent-stack" disabled={saving}>
       <div className="provider-binding">
         <Avatar avatar={officialIcon ?? initial.avatar ?? '🌱'} size={40} />
@@ -250,6 +254,8 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
       </fieldset>
       <AgentTaskFields value={tasks.value} archived={editing && initial.lifecycleStatus === 'archived'}
         onChange={fields => { tasks.change(fields); changed(); }} />
+      <AgentAutonomousFields value={autonomous.value} archived={editing && initial.lifecycleStatus === 'archived'}
+        onChange={fields => { autonomous.change(fields); changed(); }} />
       {error && <p className="error" role="alert">{error}</p>}
       <div className="flex items-center justify-end gap-3">
         {onBack && <ModalExit className="btn mr-auto" onExit={onBack}>上一步</ModalExit>}

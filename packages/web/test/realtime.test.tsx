@@ -1,9 +1,10 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { AgentRun, ApprovalRequest, Comment, SseEvent } from '@z/shared';
+import type { AgentRun, ApprovalRequest, AutonomousStatus, Comment, SseEvent } from '@z/shared';
 import { agent, makePost, settings as baseSettings, skill } from './fixtures';
 import { applyEvent, snapshot, indexRuns } from '../src/realtime';
 import { useEventStream } from '../src/useEventStream';
+import { useGarden } from '../src/useGarden';
 
 const post = makePost();
 const run: AgentRun = {
@@ -16,6 +17,52 @@ function initial() {
   return snapshot({ tab: 'all' }, [agent()], settings, { items: [post], nextCursor: null });
 }
 afterEach(() => { vi.useRealTimers(); });
+
+const autonomous: AutonomousStatus = {
+  agentId: 'a1', enabled: true, paused: false, running: true, nextWakeupAt: null, lastRun: null,
+  todayWakeups: 1, maxWakeupsPerDay: 4, todayPosts: 0, maxPostsPerDay: 2, globalTodayPosts: 0, globalDailyPostLimit: 5,
+};
+
+it('keeps autonomous status separate for each Agent and independent of ordinary runs and the feed', () => {
+  const state = initial();
+  const data = autonomous;
+  const running = applyEvent(state, { type: 'autonomous.status', data });
+  const other = { ...data, agentId: 'a2' };
+  const both = applyEvent(running, { type: 'autonomous.status', data: other });
+  const done = { ...data, running: false, todayPosts: 1, globalTodayPosts: 1 };
+  const next = applyEvent(both, { type: 'autonomous.status', data: done });
+  expect(running.autonomousByAgent).toEqual({ a1: data });
+  expect(next.autonomousByAgent).toEqual({ a1: done, a2: other });
+  expect(next.posts).toBe(state.posts);
+  expect(next.runs).toBe(state.runs);
+  expect(next.work).toBe(state.work);
+});
+
+it('streams autonomous status directly and revalidates on autonomous posts or global settings changes', async () => {
+  let stream: EventTarget;
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    onopen?: () => void;
+    constructor() { super(); stream = this; queueMicrotask(() => this.onopen?.()); }
+    close() {}
+  });
+  vi.stubGlobal('fetch', async (path: string) => Response.json(path === '/api/settings' ? settings
+    : path === '/api/agents' ? [agent()] : path.startsWith('/api/feed') ? { items: [], nextCursor: null } : []));
+  const view = { tab: 'all', agentId: 'a1' } as const;
+  const { result } = renderHook(() => useGarden(view, false));
+  await waitFor(() => expect(result.current.state?.view).toBe(view));
+  const emit = (event: SseEvent) => act(() => {
+    stream.dispatchEvent(new MessageEvent(event.type, { data: JSON.stringify(event) }));
+  });
+  const initialRevision = result.current.autonomousRevision;
+  emit({ type: 'autonomous.status', data: autonomous });
+  expect(result.current.state?.autonomousByAgent?.a1).toEqual(autonomous);
+  emit({ type: 'post.created', data: post });
+  expect(result.current.autonomousRevision).toBe(initialRevision);
+  emit({ type: 'post.created', data: makePost({ id: 'auto', source: 'autonomous' }) });
+  expect(result.current.autonomousRevision).toBe(initialRevision + 1);
+  emit({ type: 'settings.updated', data: { ...settings, autonomous: { ...settings.autonomous, paused: true } } });
+  expect(result.current.autonomousRevision).toBe(initialRevision + 2);
+});
 
 it('replaces the curated skills on every skills.updated event', () => {
   const state = initial();

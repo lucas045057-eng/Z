@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { availableAgentHandle, indexAgentHandles, inferProviderId, type Agent } from '@z/shared';
 import { patch } from './api';
 import { AgentTaskFields, useAgentTasks } from './AgentTaskFields';
+import { AgentAutonomousFields, useAgentAutonomous } from './AgentAutonomousFields';
 import { AvatarField } from './AvatarField';
 import { Modal, ModalExit, providerIconPath } from './ui';
 import { useCardAction } from './useCardAction';
@@ -64,35 +65,41 @@ export function AgentProfileEditor({ agent, agents, onAgent, onClose }: EditorPr
   const [uploading, setUploading] = useState(false);
   const [draft, setDraft] = useState<IdentityDraft>({});
   const tasks = useAgentTasks(agent);
-  const [scheduleError, setScheduleError] = useState<string>();
+  const autonomous = useAgentAutonomous(agent);
+  const [validationError, setValidationError] = useState<string>();
   const provider = inferProviderId(agent);
   const value = { ...agent, ...draft };
   const changes: IdentityDraft = {};
   for (const key of ['displayName', 'avatar', 'bio'] as const) {
     if (draft[key] !== undefined && draft[key].trim() !== agent[key]) changes[key] = draft[key].trim();
   }
-  const unsaved = Object.keys(changes).length > 0 || Object.keys(tasks.input).length > 0;
+  const input = { ...changes, ...tasks.input, ...autonomous.input };
+  const unsaved = Object.keys(input).length > 0;
   const canSave = !uploading && !pending && value.displayName.trim() && value.avatar.trim() && unsaved;
   function save(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
-    const invalid = tasks.validate();
-    setScheduleError(invalid);
+    const invalid = tasks.validate() ?? autonomous.validate();
+    setValidationError(invalid);
     if (invalid) return;
     void execute(async () => {
-      onAgent(await patch<Agent>('/api/agents/' + encodeURIComponent(agent.id), { ...changes, ...tasks.input }));
+      onAgent(await patch<Agent>('/api/agents/' + encodeURIComponent(agent.id), input));
+      autonomous.reset();
       onClose();
     });
   }
   return <Modal title="编辑 Agent 资料" onClose={onClose} busy={pending} unsaved={unsaved || uploading}>
-    <form onSubmit={save} className="agent-form" onKeyDown={preventAgentSubmitOnEnter}>
+    <form onSubmit={save} className="agent-form" onKeyDown={preventAgentSubmitOnEnter}
+      onInvalid={() => setValidationError(autonomous.validate())}>
       <fieldset className="agent-stack" disabled={pending}>
         <AgentIdentityFields agent={agent} agents={agents} value={value} onUploading={setUploading}
           defaultAvatar={provider ? providerIconPath(provider) : '🤖'}
           onChange={fields => setDraft(current => ({ ...current, ...fields }))} />
         <AgentTaskFields value={tasks.value} archived={agent.lifecycleStatus === 'archived'}
-          onChange={fields => { tasks.change(fields); setScheduleError(undefined); }} />
-        {(scheduleError || error) && <p className="error" role="alert">{scheduleError || error}</p>}
+          onChange={fields => { tasks.change(fields); setValidationError(undefined); }} />
+        <AgentAutonomousFields value={autonomous.value} archived={agent.lifecycleStatus === 'archived'}
+          onChange={fields => { autonomous.change(fields); setValidationError(undefined); }} />
+        {(validationError || error) && <p className="error" role="alert">{validationError || error}</p>}
         <div className="flex justify-end gap-3">
           <ModalExit className="btn" onExit={onClose}>取消</ModalExit>
           <button className="btn primary" type="submit" disabled={!canSave}>{pending ? '保存中…' : '保存资料'}</button>
