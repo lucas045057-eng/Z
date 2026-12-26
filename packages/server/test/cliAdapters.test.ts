@@ -186,7 +186,7 @@ it.each([
     if (mode === 'plan') {
       expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep,WebSearch,WebFetch,ExitPlanMode');
     } else expect(args).not.toContain('--tools');
-    const allowed = mode === 'acceptEdits' ? ['Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch'] : [];
+    const allowed = mode === 'acceptEdits' ? ['Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch'] : [];
     if (mcp && mode !== 'bypassPermissions') {
       allowed.push('mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
     }
@@ -195,6 +195,8 @@ it.each([
       const start = args.indexOf('--allowedTools') + 1;
       expect(args.slice(start, start + allowed.length)).toEqual(allowed);
     }
+    expect(args.includes('--strict-mcp-config')).toBe(Boolean(mcp) && mode !== 'bypassPermissions');
+    expect(args.includes('--mcp-config')).toBe(Boolean(mcp));
     expect(Boolean(config)).toBe(Boolean(mcp));
     if (config) expect(existsSync(config)).toBe(false);
   }

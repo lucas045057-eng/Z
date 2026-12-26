@@ -14,7 +14,7 @@ const permissionModes: Record<PermissionMode, string> = {
   trust_workspace: 'acceptEdits',
   full_access: 'bypassPermissions',
 };
-const workspaceTools = 'Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch';
+const workspaceTools = 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch';
 
 function claudeArgs(mode: PermissionMode) {
   return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionModes[mode]];
@@ -130,10 +130,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Claude expands the variable in headers. No credential is written to disk or argv.
         const server = { type: 'http', url: ctx.mcp.url, headers: { Authorization: 'Bearer ${Z_MCP_TOKEN}' } };
         await writeFile(config, JSON.stringify({ mcpServers: { z: server } }), { flag: 'wx', mode: 0o600 });
-        args.push('--strict-mcp-config', '--mcp-config', config);
         if (ctx.permissionMode !== 'full_access') {
+          args.push('--strict-mcp-config');
           allowedTools.push('mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
         }
+        args.push('--mcp-config', config);
       }
       if (allowedTools.length) args.push('--allowedTools', ...allowedTools);
       await runCli('claude', this.options, { ...input, args, onLine });

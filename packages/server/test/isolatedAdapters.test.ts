@@ -65,7 +65,7 @@ it('stops ephemeral Codex on abort', async () => {
 it.each([
   [undefined, 'plan', ['--tools', '']],
   ['safe_approval', 'plan', ['--tools', '']],
-  ['trust_workspace', 'acceptEdits', ['--allowedTools', 'Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch']],
+  ['trust_workspace', 'acceptEdits', ['--allowedTools', 'Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch']],
   ['full_access', 'bypassPermissions', []],
 ] as const)('runs isolated Claude without session persistence for %s', async (permissionMode, mode, tools) => {
   peer(`process.stdin.on('data',input=>{
