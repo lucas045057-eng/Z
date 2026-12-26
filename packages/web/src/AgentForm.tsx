@@ -176,7 +176,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
   }
 
   return <form className="agent-form" onSubmit={save} onKeyDown={preventAgentSubmitOnEnter}
-    onInvalid={() => setError(autonomous.validate() ?? '')} onChange={event => {
+    onInvalid={() => setError(tasks.validate() ?? autonomous.validate() ?? '')} onChange={event => {
       if (event.target instanceof HTMLInputElement && event.target.type === 'search') return;
       changed();
     }}>
@@ -251,6 +251,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
           </label>)}</div>}
       </fieldset>
       <AgentTaskFields value={tasks.value} archived={editing && initial.lifecycleStatus === 'archived'}
+        schedule={tasks.schedule} onScheduleChange={next => { tasks.changeSchedule(next); changed(); }}
         onChange={fields => { tasks.change(fields); changed(); }} />
       <AgentAutonomousFields value={autonomous.value} archived={editing && initial.lifecycleStatus === 'archived'}
         onChange={fields => { autonomous.change(fields); changed(); }} />

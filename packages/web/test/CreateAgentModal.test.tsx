@@ -303,12 +303,22 @@ it('以本地工具名创建，隐藏启动参数和密钥，校验自定义模�
   expect(await screen.findByRole('alert')).toHaveTextContent('模型');
   change('自定义模型 ID', ' my-kimi ');
   fireEvent.click(screen.getByLabelText('启用定时'));
+  expect(screen.queryByLabelText('Cron 表达式')).toBeNull();
+  expect(screen.getByLabelText('重复频率')).toHaveValue('daily');
+  expect(screen.getByLabelText('执行时间')).toHaveValue('08:00');
+  const advanced = screen.getByRole<HTMLOptionElement>('option', { name: '高级（Cron）' });
+  change('重复频率', advanced.value);
+  expect(screen.getByLabelText('Cron 表达式')).toHaveValue('0 8 * * *');
   change('Cron 表达式', 'x');
   submit();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Cron');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Cron 表达式无效，请检查格式或切换为可视化时间设置。');
+  expect(screen.getByLabelText('Cron 表达式')).toHaveValue('x');
   expect(onCreated).not.toHaveBeenCalled();
   change('定时任务内容', '整理简报');
   fireEvent.click(screen.getByRole('button', { name: '工作日 09:00' }));
+  expect(screen.queryByLabelText('Cron 表达式')).toBeNull();
+  expect(screen.getByLabelText('重复频率')).toHaveValue('weekdays');
+  expect(screen.getByLabelText('执行时间')).toHaveValue('09:00');
   submit();
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
   expect(paths()).toEqual(['/api/providers', '/api/models?providerId=kimi_code', '/api/agents']);
@@ -318,6 +328,25 @@ it('以本地工具名创建，隐藏启动参数和密钥，校验自定义模�
   });
   expect(payload()).not.toHaveProperty('handle');
   expect(payload().adapterConfig).toEqual({ providerId: 'kimi_code', model: 'my-kimi' });
+});
+
+it.each(['', '24'])('新建时保留无效的间隔小时数「%s」，提示范围并阻止提交', async every => {
+  const { paths } = openPicker([wsl]);
+  fireEvent.click(await screen.findByRole('button', { name: /Codex · WSL/ }));
+  await screen.findByRole('option', { name: /Garden Pro/ });
+  change('工作目录', '/home/user/proj');
+  fireEvent.click(screen.getByLabelText('启用定时'));
+  change('重复频率', 'interval');
+  const interval = screen.getByRole('spinbutton', { name: '间隔数值' });
+  expect(interval).toHaveValue(4);
+  expect(interval).toHaveAttribute('min', '1');
+  expect(interval).toHaveAttribute('max', '23');
+  expect(screen.getByLabelText('间隔单位')).toHaveValue('hour');
+  change('间隔数值', every);
+  submit();
+  expect(await screen.findByRole('alert')).toHaveTextContent('间隔小时数应为 1 到 23 的整数。');
+  expect(screen.getByLabelText('间隔数值')).toHaveValue(every === '' ? null : 24);
+  expect(paths()).not.toContain('/api/agents');
 });
 
 it('导入原生 Codex 会话时沿用原工作目录，提交会话 ID 和默认完全访问权限', async () => {

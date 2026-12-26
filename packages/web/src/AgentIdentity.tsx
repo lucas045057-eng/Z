@@ -90,12 +90,13 @@ export function AgentProfileEditor({ agent, agents, onAgent, onClose }: EditorPr
   }
   return <Modal title="编辑 Agent 资料" onClose={onClose} busy={pending} unsaved={unsaved || uploading}>
     <form onSubmit={save} className="agent-form" onKeyDown={preventAgentSubmitOnEnter}
-      onInvalid={() => setValidationError(autonomous.validate())}>
+      onInvalid={() => setValidationError(tasks.validate() ?? autonomous.validate())}>
       <fieldset className="agent-stack" disabled={pending}>
         <AgentIdentityFields agent={agent} agents={agents} value={value} onUploading={setUploading}
           defaultAvatar={provider ? providerIconPath(provider) : '🤖'}
           onChange={fields => setDraft(current => ({ ...current, ...fields }))} />
         <AgentTaskFields value={tasks.value} archived={agent.lifecycleStatus === 'archived'}
+          schedule={tasks.schedule} onScheduleChange={next => { tasks.changeSchedule(next); setValidationError(undefined); }}
           onChange={fields => { tasks.change(fields); setValidationError(undefined); }} />
         <AgentAutonomousFields value={autonomous.value} archived={agent.lifecycleStatus === 'archived'}
           onChange={fields => { autonomous.change(fields); setValidationError(undefined); }} />

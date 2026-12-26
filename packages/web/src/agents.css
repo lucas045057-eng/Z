@@ -202,7 +202,7 @@
 .field.model-search input { padding-left: 36px; }
 .model-search span { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
 .model-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.model-options button {
+.model-options button, .schedule-days button {
   min-height: 34px;
   padding: 5px 11px;
   border-radius: 9999px;
@@ -210,8 +210,8 @@
   color: var(--fg-charcoal);
   font-size: 13px;
 }
-.model-options button:hover { border-color: #b7dafe; }
-.model-options button[aria-pressed=true] {
+.model-options button:hover, .schedule-days button:hover { border-color: #b7dafe; }
+.model-options button[aria-pressed=true], .schedule-days button[aria-pressed=true] {
   color: var(--edge-primary);
   background: var(--accent-soft);
   border-color: #b7dafe;
@@ -279,6 +279,15 @@
 }
 .agent-schedule .btn { font-size: 13px; padding-inline: 10px; }
 .agent-schedule .btn[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: #b7dafe; }
+.schedule-days { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.schedule-summary {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--fg-secondary);
+  line-height: 1.5;
+}
 .agent-warning {
   display: flex;
   align-items: flex-start;

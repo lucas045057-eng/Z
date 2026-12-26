@@ -90,8 +90,13 @@ it('编辑资料可修改系统提示词和定时任务，仅提交变更的字�
   expect(form.getByLabelText('系统提示词')).toHaveValue('每日汇报');
   fireEvent.change(form.getByLabelText('系统提示词'), { target: { value: changes.systemPrompt } });
   fireEvent.click(form.getByLabelText('启用定时'));
+  expect(form.queryByLabelText('Cron 表达式')).toBeNull();
+  expect(form.getByLabelText('重复频率')).toHaveValue('daily');
+  expect(form.getByLabelText('执行时间')).toHaveValue('08:00');
+  expect(form.getByRole('button', { name: '每天 08:00', pressed: true })).toBeVisible();
   fireEvent.click(form.getByRole('button', { name: '工作日 09:00' }));
-  expect(form.getByLabelText('Cron 表达式')).toHaveValue(changes.cronExpr);
+  expect(form.getByLabelText('重复频率')).toHaveValue('weekdays');
+  expect(form.getByLabelText('执行时间')).toHaveValue('09:00');
   fireEvent.change(form.getByLabelText('定时任务内容'), { target: { value: changes.cronPrompt } });
   fireEvent.click(form.getByLabelText('休眠错过 12 小时内补跑一次'));
   fireEvent.click(form.getByRole('button', { name: '保存资料' }));
@@ -100,20 +105,42 @@ it('编辑资料可修改系统提示词和定时任务，仅提交变更的字�
   expect(JSON.parse(String(patch?.[1]?.body))).toEqual(changes);
 });
 
-it('编辑资料关闭定时时保留原有表达式、任务内容和补跑设置', async () => {
-  const current = { id: 'garden', cronEnabled: true, cronExpr: '15 7 * * *',
-    cronPrompt: '发送早报', cronCatchUpEnabled: false };
-  const fetcher = showProfile(current, { 'PATCH /api/agents/garden': agent({ ...current, cronEnabled: false }) });
+it('编辑资料按周选择多天并修改执行时间，只提交新的定时表达式', async () => {
+  const current = { id: 'garden', cronEnabled: true, cronExpr: '15 7 * * *' };
+  const fetcher = showProfile(current, {
+    'PATCH /api/agents/garden': agent({ ...current, cronExpr: '30 9 * * 1,3,0' }),
+  });
   fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
   const form = within(screen.getByRole('dialog', { name: '编辑 Agent 资料' }));
-  expect(form.getByLabelText('启用定时')).toBeChecked();
-  expect(form.getByLabelText('Cron 表达式')).toHaveValue(current.cronExpr);
-  expect(form.getByLabelText('定时任务内容')).toHaveValue(current.cronPrompt);
-  expect(form.getByLabelText('休眠错过 12 小时内补跑一次')).not.toBeChecked();
-  fireEvent.click(form.getByLabelText('启用定时'));
+  fireEvent.change(form.getByLabelText('重复频率'), { target: { value: 'weekly' } });
+  expect(form.getByLabelText('执行时间')).toHaveValue('07:15');
+  expect(form.getByRole('button', { name: '周一', pressed: true })).toBeVisible();
+  fireEvent.click(form.getByRole('button', { name: '周日', pressed: false }));
+  fireEvent.click(form.getByRole('button', { name: '周三', pressed: false }));
+  fireEvent.change(form.getByLabelText('执行时间'), { target: { value: '09:30' } });
+  expect(form.getByText(/每周一、周三、周日 09:30/)).toBeVisible();
   fireEvent.click(form.getByRole('button', { name: '保存资料' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ cronEnabled: false });
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ cronExpr: '30 9 * * 1,3,0' });
+});
+
+it.each([true, false])('编辑资料将定时切换为 %s 时保留原有表达式、任务内容和补跑设置', async cronEnabled => {
+  const current = { id: 'garden', cronEnabled: !cronEnabled, cronExpr: '15 7 * * *',
+    cronPrompt: '发送早报', cronCatchUpEnabled: false };
+  const fetcher = showProfile(current, { 'PATCH /api/agents/garden': agent({ ...current, cronEnabled }) });
+  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+  const form = within(screen.getByRole('dialog', { name: '编辑 Agent 资料' }));
+  if (cronEnabled) fireEvent.click(form.getByLabelText('启用定时'));
+  expect(form.getByLabelText('启用定时')).toBeChecked();
+  expect(form.queryByLabelText('Cron 表达式')).toBeNull();
+  expect(form.getByLabelText('重复频率')).toHaveValue('daily');
+  expect(form.getByLabelText('执行时间')).toHaveValue('07:15');
+  expect(form.getByLabelText('定时任务内容')).toHaveValue(current.cronPrompt);
+  expect(form.getByLabelText('休眠错过 12 小时内补跑一次')).not.toBeChecked();
+  if (!cronEnabled) fireEvent.click(form.getByLabelText('启用定时'));
+  fireEvent.click(form.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ cronEnabled });
 });
 
 it('重新启用定时沿用原配置，清空提示词后同步到已打开的设置页', async () => {
@@ -137,15 +164,101 @@ it('重新启用定时沿用原配置，清空提示词后同步到已打开的�
   expect(settings.getByLabelText('定时任务内容')).toHaveValue(current.cronPrompt);
 });
 
-it('定时表达式无效时保留草稿且不提交资料', async () => {
-  const fetcher = showProfile({ cronEnabled: true, cronExpr: '0 8 * * *' }, {});
+it('复杂定时自动进入高级模式，表达式无效时保留草稿且不提交资料', async () => {
+  const fetcher = showProfile({ cronEnabled: true, cronExpr: '0 8,20 * * *' }, {});
   fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
   const form = within(screen.getByRole('dialog', { name: '编辑 Agent 资料' }));
+  expect(form.getByLabelText('重复频率')).toHaveDisplayValue('高级（Cron）');
+  expect(form.getByLabelText('Cron 表达式')).toHaveValue('0 8,20 * * *');
   fireEvent.change(form.getByLabelText('Cron 表达式'), { target: { value: 'invalid' } });
   fireEvent.click(form.getByRole('button', { name: '保存资料' }));
-  expect(await form.findByRole('alert')).toHaveTextContent('Cron');
+  expect(await form.findByRole('alert')).toHaveTextContent('Cron 表达式无效，请检查格式或切换为可视化时间设置。');
   expect(form.getByLabelText('Cron 表达式')).toHaveValue('invalid');
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('取消每周最后一个执行日时保留星期和时间草稿且不提交资料', async () => {
+  const fetcher = showProfile({ cronEnabled: true, cronExpr: '15 7 * * 1' }, {});
+  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+  const form = within(screen.getByRole('dialog', { name: '编辑 Agent 资料' }));
+  fireEvent.change(form.getByLabelText('执行时间'), { target: { value: '10:45' } });
+  fireEvent.click(form.getByRole('button', { name: '周一', pressed: true }));
+  fireEvent.click(form.getByRole('button', { name: '保存资料' }));
+  expect(await form.findByRole('alert')).toHaveTextContent('请至少选择一天。');
+  expect(form.getByLabelText('重复频率')).toHaveValue('weekly');
+  expect(form.getByRole('button', { name: '周一', pressed: false })).toBeVisible();
+  expect(form.getByLabelText('执行时间')).toHaveValue('10:45');
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(form.getByLabelText('启用定时'));
+  fireEvent.click(form.getByLabelText('启用定时'));
+  expect(form.getByLabelText('重复频率')).toHaveValue('weekly');
+  expect(form.getByRole('button', { name: '周一', pressed: false })).toBeVisible();
+  expect(form.getByLabelText('执行时间')).toHaveValue('10:45');
+});
+
+it('关闭定时时不让未完成的星期选择清空已保存的计划', async () => {
+  const current = { id: 'garden', cronEnabled: true, cronExpr: '15 7 * * 1' };
+  const fetcher = showProfile(current, { 'PATCH /api/agents/garden': agent({ ...current, cronEnabled: false }) });
+  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+  const form = within(screen.getByRole('dialog'));
+  fireEvent.click(form.getByRole('button', { name: '周一' }));
+  fireEvent.click(form.getByLabelText('启用定时'));
+  fireEvent.click(form.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ cronEnabled: false });
+});
+
+it('仅查看高级模式后，其他设备的新计划仍会同步且不会被资料修改覆盖', async () => {
+  const current = agent({ cronEnabled: true, cronExpr: '0 8 * * *' });
+  const updated = { ...current, cronExpr: '15 7 * * *' };
+  const fetcher = vi.fn(async (_path: string, _options?: RequestInit) => Response.json(updated));
+  vi.stubGlobal('fetch', fetcher);
+  const page = (data: Agent) => <AgentProfile agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
+  const { rerender } = render(page(current));
+  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+  const form = within(screen.getByRole('dialog'));
+  fireEvent.change(form.getByLabelText('重复频率'), { target: { value: 'custom' } });
+  expect(form.getByLabelText('Cron 表达式')).toHaveValue(current.cronExpr);
+  expect(form.getByRole('button', { name: '保存资料' })).toBeDisabled();
+  rerender(page(updated));
+  expect(form.getByLabelText('执行时间')).toHaveValue('07:15');
+  fireEvent.change(form.getByLabelText('简介'), { target: { value: '每日简报' } });
+  fireEvent.click(form.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ bio: '每日简报' });
+});
+
+it('首次启用定时后直接保存每天 08:00 的默认计划', async () => {
+  const changes = { cronEnabled: true, cronExpr: '0 8 * * *' };
+  const fetcher = showProfile({}, { 'PATCH /api/agents/garden': agent({ id: 'garden', ...changes }) });
+  fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
+  const form = within(screen.getByRole('dialog'));
+  fireEvent.click(form.getByLabelText('启用定时'));
+  expect(form.getByText(/下次运行/)).toBeVisible();
+  fireEvent.click(form.getByRole('button', { name: '保存资料' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual(changes);
+});
+
+it('设置页按月调整归档 Agent 的计划，提示恢复后运行并校验执行时间', async () => {
+  const current = agent({ id: 'garden', lifecycleStatus: 'archived', cronEnabled: true, cronExpr: '15 7 * * *' });
+  const fetcher = showProfile(current, { 'PATCH /api/agents/garden': { ...current, cronExpr: '15 7 31 * *' } });
+  fireEvent.click(screen.getByRole('tab', { name: '设置' }));
+  await screen.findByRole('option', { name: /跟随默认/ });
+  fireEvent.change(screen.getByLabelText('重复频率'), { target: { value: 'monthly' } });
+  expect(screen.getByLabelText('每月日期')).toHaveDisplayValue('1 号');
+  fireEvent.change(screen.getByLabelText('每月日期'), { target: { value: '31' } });
+  expect(screen.getByText(/每月 31 号 07:15/)).toBeVisible();
+  expect(screen.getByText(/恢复活跃后才会按时运行/)).toBeVisible();
+  expect(screen.queryByText(/下次运行/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('执行时间'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('请按 HH:MM 格式选择执行时间。');
+  expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+  fireEvent.change(screen.getByLabelText('执行时间'), { target: { value: '07:15' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+  await screen.findByText('设置已保存');
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body)).cronExpr).toBe('15 7 31 * *');
 });
 
 it('Agent 主页展示模型、推理和速度，切回跟随默认时清除三个覆盖项', async () => {
