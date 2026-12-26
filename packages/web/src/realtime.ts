@@ -52,9 +52,9 @@ export function indexRuns(runs: Garden['runs']) {
 }
 
 export function snapshot(view: View, agents: Agent[], settings: AppSettingsPublic, page: Page): Garden {
-  const { humanProfile, lanEnabled, serverPort } = settings;
+  const { humanProfile, autonomous, lanEnabled, serverPort } = settings;
   return appendPage({
-    view, agents, chats: [], settings: { humanProfile, lanEnabled, serverPort }, posts: [], nextCursor: null,
+    view, agents, chats: [], settings: { humanProfile, autonomous, lanEnabled, serverPort }, posts: [], nextCursor: null,
     lists: [], skills: [], unreadCount: 0, pendingApprovalCount: 0, runs: {}, runLogs: {}, work: [],
   }, page);
 }
@@ -204,6 +204,8 @@ export function applyEvent(state: Garden, event: SseEvent): Garden {
       });
       return { ...state, chats };
     }
+    case 'autonomous.status':
+      return state;
     case 'settings.updated':
       return { ...state, settings: event.data };
     case 'attention.count':

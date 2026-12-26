@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AutonomousAgentConfigInputSchema, AutonomousAgentConfigSchema, defaultAutonomousAgentConfig } from './autonomous.js';
 import { HandleSchema } from './text.js';
 
 export const LifecycleStatusSchema = z.enum(['active', 'muted', 'archived']);
@@ -90,7 +91,7 @@ export const WorktreeBranchSchema = z.string().trim().min(1).max(120).refine(bra
   '请输入有效的 Git 分支名');
 
 const inputFields = z.strictObject({
-  ...editable, adapterConfig: AdapterConfigSchema,
+  ...editable, adapterConfig: AdapterConfigSchema, autonomous: AutonomousAgentConfigInputSchema,
   skillIds: z.array(z.string().min(1)).transform(ids => [...new Set(ids)]),
   worktreeEnabled: z.boolean(), worktreeBranch: WorktreeBranchSchema.nullable(),
 }).partial();
@@ -122,6 +123,7 @@ export type UpdateAgentInput = z.infer<typeof UpdateAgentInputSchema>;
 
 export const AgentSchema = z.object({
   ...editable,
+  autonomous: AutonomousAgentConfigSchema.default(defaultAutonomousAgentConfig),
   skillIds: z.array(z.string().min(1)).default([]),
   handleAliases: z.array(HandleSchema).optional(),
   worktreeEnabled: z.boolean(),

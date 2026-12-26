@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentRun, ApprovalRequest, Comment, SseEvent } from '@z/shared';
-import { agent, makePost, skill } from './fixtures';
+import { agent, makePost, settings as baseSettings, skill } from './fixtures';
 import { applyEvent, snapshot, indexRuns } from '../src/realtime';
 import { useEventStream } from '../src/useEventStream';
 
@@ -11,7 +11,7 @@ const run: AgentRun = {
   currentStep: '读取文件', logTail: '初始', createdAt: post.createdAt, startedAt: post.createdAt,
   finishedAt: null, errorMessage: null, triggerCommentId: null, permissionOverride: null, promptText: '',
 };
-const settings = { humanProfile: { displayName: '我', avatar: '🌱' }, lanEnabled: true, serverPort: 4310 };
+const settings = { ...baseSettings, lanEnabled: true };
 function initial() {
   return snapshot({ tab: 'all' }, [agent()], settings, { items: [post], nextCursor: null });
 }

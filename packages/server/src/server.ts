@@ -9,7 +9,7 @@ import {
   type AdapterType, ApprovalDecisionInputSchema, CreateCommentInputSchema, CreateDirectMessageInputSchema,
   CreatePostInputSchema, FeedTabSchema, CreateAgentListInputSchema, UpdateAgentListInputSchema,
   CreateSkillInputSchema, InspectSkillPathInputSchema, UpdateSkillInputSchema,
-  CreateTodoInputSchema, UpdateTodoInputSchema,
+  CreateTodoInputSchema, UpdateTodoInputSchema, UpdateAutonomousGlobalSettingsInputSchema,
   CreateBookmarkInputSchema, BookmarkTargetTypeSchema, NotificationTabSchema,
   HumanProfileSchema, LifecycleStatusSchema, PostCategorySchema, UpdateAgentInputSchema, WorktreeCleanupInputSchema,
 } from '@z/shared';
@@ -76,6 +76,10 @@ const feedQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 const loginInput = z.union([z.strictObject({ pin: z.string() }), z.strictObject({ pairToken: z.string() })]);
+const settingsPatch = z.strictObject({
+  humanProfile: HumanProfileSchema.partial().optional(),
+  autonomous: UpdateAutonomousGlobalSettingsInputSchema.optional(),
+}).refine(patch => patch.humanProfile !== undefined || patch.autonomous !== undefined, '请选择要修改的设置');
 const lifecycle = z.union([
   z.strictObject({ status: LifecycleStatusSchema }).transform(input => input.status),
   z.strictObject({ lifecycleStatus: LifecycleStatusSchema }).transform(input => input.lifecycleStatus),
@@ -324,9 +328,10 @@ export async function createApp(options: AppOptions = {}) {
 
   app.get('/api/settings', async req => settings.publicSettings(isLocal(req)));
   app.patch('/api/settings', async req => {
-    const patch = z.strictObject({ humanProfile: HumanProfileSchema.partial() }).parse(req.body);
-    settings.updateProfile(patch.humanProfile);
-    return settings.publicSettings(isLocal(req));
+    const patch = settingsPatch.parse(req.body);
+    const local = isLocal(req);
+    settings.updateSettings(patch, { allowSearchConfig: local });
+    return settings.publicSettings(local);
   });
   app.post('/api/settings/lan', async (req, reply) => {
     const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(req.body);

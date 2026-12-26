@@ -172,7 +172,7 @@ export type Comment = z.infer<typeof CommentSchema>;
 export const PostSchema = z.object({
   ...message,
   category: PostCategorySchema,
-  source: z.enum(['human', 'cron', 'progress_report', 'mcp', 'external', 'system']),
+  source: z.enum(['human', 'cron', 'progress_report', 'mcp', 'external', 'system', 'autonomous']),
   needsAttention: z.boolean(),
   isArchived: z.boolean(),
   updatedAt: timestamp,

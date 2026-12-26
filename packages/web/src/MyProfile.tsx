@@ -47,8 +47,8 @@ function ProfileEditor({ profile, onEvent, onClose }: Pick<ProfileProps, 'profil
       });
       if (!result.success) throw new Error(result.error.issues[0]?.path[0] === 'website'
         ? '个人网站请填写以 https:// 或 http:// 开头的网址。' : '请检查资料，显示名称和头像不能为空。');
-      const { humanProfile, serverPort, lanEnabled } = await patch<AppSettingsPublic>('/api/settings', { humanProfile: result.data });
-      onEvent({ type: 'settings.updated', data: { humanProfile, serverPort, lanEnabled } });
+      const { humanProfile, autonomous, serverPort, lanEnabled } = await patch<AppSettingsPublic>('/api/settings', { humanProfile: result.data });
+      onEvent({ type: 'settings.updated', data: { humanProfile, autonomous, serverPort, lanEnabled } });
       onClose();
     });
   }

@@ -354,13 +354,18 @@ describe('direct messages', () => {
 });
 
 describe('public events', () => {
+  const autonomous = {
+    paused: false, dailyPostLimit: 5, minPostIntervalMinutes: 180,
+    searchProvider: 'none', searchBaseUrl: '', hasSearchApiKey: false,
+  };
+
   it('keeps legacy profiles valid and validates optional profile fields in settings events', () => {
     const legacy = { displayName: '我', avatar: '🌱' };
     expect(HumanProfileSchema.parse(legacy)).toEqual(legacy);
     const humanProfile = { ...legacy, handle: '  garden ', bio: '第一行\n第二行', location: ' 上海  ' };
     const data = { humanProfile, lanEnabled: false, serverPort: 4310 };
     expect(SseEventSchema.parse({ type: 'settings.updated', data }).data)
-      .toEqual({ ...data, humanProfile: { ...humanProfile, handle: 'garden', location: '上海' } });
+      .toEqual({ ...data, autonomous, humanProfile: { ...humanProfile, handle: 'garden', location: '上海' } });
     for (const bad of [{ handle: 'a'.repeat(41) }, { bio: 'a'.repeat(301) }, { location: 'a'.repeat(61) }]) {
       expect(HumanProfileSchema.safeParse({ ...legacy, ...bad }).success).toBe(false);
     }
@@ -388,18 +393,61 @@ describe('public events', () => {
       humanProfile: { avatar: '🌿', displayName: '我' }, lanEnabled: true, serverPort: 4310,
       lanPinPlain: '012345',
     };
-    expect(AppSettingsPublicSchema.parse({ ...settings, sessionSecret: 'hidden' })).toEqual(settings);
+    expect(AppSettingsPublicSchema.parse({ ...settings, sessionSecret: 'hidden' })).toEqual({ ...settings, autonomous });
     expect(AppSettingsPublicSchema.safeParse({ ...settings, lanPinPlain: '12345' }).success).toBe(false);
   });
 
   it('excludes local pairing credentials from broadcasts to other devices', () => {
     const data = {
       humanProfile: { avatar: '🌿', displayName: '我' }, lanEnabled: true, serverPort: 4310,
-      lanPinPlain: '123456', lanPairToken: 'private',
+      lanPinPlain: '123456', lanPairToken: 'private', autonomous: { ...autonomous, searchApiKey: 'secret' },
     };
     const broadcast = SseEventSchema.parse({ type: 'settings.updated', data });
     expect(broadcast.data).toEqual({
+      autonomous,
       humanProfile: { avatar: '🌿', displayName: '我' }, lanEnabled: true, serverPort: 4310,
     });
+  });
+});
+
+describe('autonomous activity', () => {
+  it('defaults legacy agents but keeps patches partial and deduplicates trimmed inputs', () => {
+    expect(AgentSchema.parse(agent).autonomous).toEqual({
+      enabled: false, persona: '', interests: [], sources: [], language: 'both', allowWeb: true,
+      activeStart: '08:00', activeEnd: '23:30', frequencyPreset: 'normal',
+      maxWakeupsPerDay: 4, maxPostsPerDay: 2, minPostIntervalMinutes: null,
+    });
+    const autonomous = { interests: [' 科技 ', '生活', '科技'], sources: [' https://example.org ', 'https://example.org'] };
+    expect(UpdateAgentInputSchema.parse({ autonomous })).toEqual({
+      autonomous: { interests: ['科技', '生活'], sources: ['https://example.org'] },
+    });
+    expect(UpdateAgentInputSchema.parse({ autonomous: { maxPostsPerDay: 8 } }))
+      .toEqual({ autonomous: { maxPostsPerDay: 8 } });
+  });
+
+  it('rejects invalid sources, schedules, unknown fields and contradictory quotas', () => {
+    for (const autonomous of [
+      { persona: 'a\0b' }, { interests: ['  '] }, { activeStart: '24:00' }, { activeEnd: '7:00' },
+      { sources: ['file:///tmp/local'] }, { sources: ['https://example.org/\ntest'] }, { sources: ['\thttps://example.org'] },
+      { maxPostsPerDay: 3, maxWakeupsPerDay: 2 }, { maxWakeupsPerDay: 25 }, { minPostIntervalMinutes: 1441 },
+      { nextWakeupAt: now },
+    ]) expect(UpdateAgentInputSchema.safeParse({ autonomous }).success).toBe(false);
+  });
+
+  it('accepts autonomous status events with a run and validates their counters and dates', () => {
+    const lastRun = {
+      id: 'r', agentId: 'a', trigger: 'manual', localDay: '2026-02-03', mode: 'silent', status: 'silent',
+      postId: null, sourceUrl: null, sourceTitle: null, topicSummary: null, modelCalls: 1, webFetches: 0,
+      errorMessage: null, startedAt: now, finishedAt: now,
+    };
+    const data = {
+      agentId: 'a', enabled: true, paused: false, nextWakeupAt: null, running: false, todayWakeups: 1,
+      maxWakeupsPerDay: 4, todayPosts: 0, maxPostsPerDay: 2, globalTodayPosts: 0, globalDailyPostLimit: 5, lastRun,
+    };
+    expect(SseEventSchema.parse({ type: 'autonomous.status', data }).data).toEqual(data);
+    for (const patch of [{ webFetches: -1 }, { localDay: now }, { status: 'queued' }]) {
+      expect(SseEventSchema.safeParse({ type: 'autonomous.status', data: { ...data, lastRun: { ...lastRun, ...patch } } }).success)
+        .toBe(false);
+    }
   });
 });

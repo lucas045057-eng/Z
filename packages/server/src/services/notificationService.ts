@@ -65,7 +65,7 @@ export class NotificationService {
       const activity = this.db.prepare(`SELECT p.id AS post_id, NULL AS comment_id, p.author_agent_id, p.body, p.created_at,
           p.source, u.notification_id
         FROM posts p LEFT JOIN unread_activity u ON u.post_id=p.id AND u.comment_id IS NULL
-        WHERE (p.author_type='agent' OR u.notification_id IS NOT NULL) AND p.is_archived=0
+        WHERE (p.author_type='agent' OR u.notification_id IS NOT NULL) AND p.is_archived=0 AND p.source<>'autonomous'
         UNION ALL SELECT p.id, c.id, c.author_agent_id, c.body, c.created_at, NULL, u.notification_id
         FROM comments c JOIN posts p ON p.id=c.post_id LEFT JOIN unread_activity u ON u.comment_id=c.id
         WHERE c.author_type='agent' AND p.is_archived=0`).all();

@@ -3,10 +3,10 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import { BookmarksPage } from '../src/BookmarksPage';
-import { agent, makePost } from './fixtures';
+import { agent, makePost, settings as baseSettings } from './fixtures';
 
 const ivy = agent();
-const settings = { humanProfile: { displayName: '小桃', avatar: '🍑' }, serverPort: 4310, lanEnabled: false };
+const settings = { ...baseSettings, humanProfile: { displayName: '小桃', avatar: '🍑' } };
 const post = makePost({ body: '**栽培笔记** [危险](javascript:alert%281%29)\n\n<img src=x onerror=alert(1)>', isBookmarked: true });
 const comment: Comment = {
   id: 'c1', postId: post.id, parentCommentId: null, authorType: 'human', authorAgent: null,

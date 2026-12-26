@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
-import type { AppSettingsPublic, Attachment, MeResponse, SseEvent } from '@z/shared';
+import type { Attachment, MeResponse, SseEvent } from '@z/shared';
 import { App } from '../src/App';
-import { agent, makePost } from './fixtures';
+import { agent, makePost, settings } from './fixtures';
 
 const human = makePost({ id: 'mine', body: '给花浇水', source: 'human', authorType: 'human',
   authorAgentId: null, authorAgent: null, needsAttention: false });
@@ -14,7 +14,6 @@ const photo: Attachment = {
   url: '/api/uploads/pic', createdAt: human.createdAt, localSourcePath: null, storedRelPath: 'pic.png',
   sizeBytes: 6000, mimeType: 'image/png',
 };
-const settings: AppSettingsPublic = { humanProfile: { displayName: '我', avatar: '🌱' }, lanEnabled: false, serverPort: 4310 };
 
 function setup(path = '/me', failOnce = '') {
   history.replaceState(null, '', path);

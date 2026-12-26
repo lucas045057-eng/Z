@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import Moments from '../src/Moments';
 import { PostCard } from '../src/PostCard';
 import { snapshot } from '../src/realtime';
-import { agent, makePost } from './fixtures';
+import { agent, makePost, settings } from './fixtures';
 import { mockVisibility } from './visibility';
 
 const now = '2026-12-19T01:30:00.000Z';
@@ -298,7 +298,7 @@ describe('动态卡片', () => {
     Element.prototype.scrollIntoView = scroll;
     try {
       const state = snapshot({ tab: 'all', postId: 'p1' }, [agent()],
-        { humanProfile: { displayName: '园丁', avatar: '🌱' }, lanEnabled: false, serverPort: 4310 },
+        { ...settings, humanProfile: { displayName: '园丁', avatar: '🌱' } },
         { items: [makePost({ comments: [comment] })], nextCursor: null });
       render(<Moments state={state} activeRunsByPost={{}} onEvent={vi.fn()} />);
       expect(screen.getByRole('button', { name: '评论 1', expanded: true })).toBeVisible();

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AdapterTypeSchema, AgentSchema, ProviderIdSchema, ReasoningEffortSchema, ServiceTierSchema } from './agents.js';
+import { AutonomousGlobalSettingsPublicSchema, AutonomousStatusSchema, defaultAutonomousGlobalSettingsPublic } from './autonomous.js';
 import { SkillSlugSchema } from './text.js';
 import {
   AgentRunSchema, ApprovalRequestSchema, AttachmentSchema, CommentSchema,
@@ -207,6 +208,7 @@ export type SendDirectMessageResult = z.infer<typeof SendDirectMessageResultSche
 
 export const AppSettingsPublicSchema = z.object({
   humanProfile: HumanProfileSchema,
+  autonomous: AutonomousGlobalSettingsPublicSchema.default(defaultAutonomousGlobalSettingsPublic),
   lanEnabled: z.boolean(),
   serverPort: z.int().min(1).max(65535),
   lanPinPlain: z.string().regex(/^\d{6}$/).optional(),
@@ -258,6 +260,7 @@ export const SseEventSchema = z.discriminatedUnion('type', [
   event('agent.created', AgentSchema),
   event('agent.updated', AgentSchema),
   event('agent.status', AgentSchema),
+  event('autonomous.status', AutonomousStatusSchema),
   event('run.status', AgentRunSchema),
   event('run.log', z.object({ runId: z.string(), agentId: z.string(), chunk: z.string() })),
   event('approval.created', ApprovalRequestSchema),

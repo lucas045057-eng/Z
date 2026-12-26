@@ -41,7 +41,7 @@ function verify(db) {
     delete agent.external_token_prefix;
   }
   runMigrations(db);
-  assert.equal(version(), 12);
+  assert.equal(version(), 13);
   if (from < 8) assert.equal(db.prepare('SELECT count(*) AS total FROM unread_chat_replies').get().total, 0);
   if (from < 9) assert.equal(db.prepare('SELECT count(*) AS total FROM agent_handle_aliases').get().total, 0);
   if (from < 10) assert.equal(db.prepare('SELECT count(*) AS total FROM seen_approvals').get().total, 0);
@@ -49,6 +49,11 @@ function verify(db) {
   if (from < 12) {
     assert.equal(db.prepare('SELECT count(*) AS total FROM skills').get().total, 0);
     assert.equal(db.prepare('SELECT count(*) AS total FROM agent_skills').get().total, 0);
+  }
+  if (from < 13) {
+    for (const table of ['agent_autonomous_configs', 'autonomous_runs', 'autonomous_memory']) {
+      assert.equal(db.prepare('SELECT count(*) AS total FROM ' + table).get().total, 0);
+    }
   }
   const applied = history();
   assert.deepEqual(applied.slice(0, originalHistory.length), originalHistory);

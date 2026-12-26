@@ -24,7 +24,7 @@ export function notifyDispatch(run: AgentRun, hook?: DispatchHook) {
   } catch {}
 }
 
-type AgentPostInput = CreatePostInput & { source?: 'cron' | 'progress_report' | 'mcp' | 'system' };
+type AgentPostInput = CreatePostInput & { source?: 'cron' | 'progress_report' | 'mcp' | 'system' | 'autonomous' };
 type AgentCommentInput = CreateCommentInput & { runId?: string | null };
 type Recipients = { mentionedAgentIds: string[]; targets: Agent[] };
 
@@ -51,6 +51,15 @@ export class FeedService {
   createAgentPost(agentId: string, { source, ...input }: AgentPostInput, reservedId?: string): Post {
     const agent = this.agents.get(agentId);
     return this.writePost(agent, CreatePostInputSchema.parse(input), source ?? 'progress_report', reservedId);
+  }
+
+  insertAutonomousPostInTx(agentId: string, input: CreatePostInput, id?: string): Post {
+    if (!this.db.isTransaction) throw new Error('Autonomous posts require an active transaction');
+    return this.insertPost(this.agents.get(agentId), CreatePostInputSchema.parse(input), 'autonomous', id).post;
+  }
+
+  broadcastAutonomousPost(post: Post): void {
+    this.sse.broadcast({ type: 'post.created', data: post });
   }
 
   finishScheduledApproval(agentId: string, postId: string, update?: CreatePostInput) {
@@ -122,12 +131,14 @@ export class FeedService {
         const target = this.db.prepare(`SELECT source FROM posts WHERE id=? AND needs_attention=0
           AND NOT EXISTS (SELECT 1 FROM approval_requests a WHERE a.post_id=posts.id AND status='pending'
             AND NOT EXISTS (SELECT 1 FROM seen_approvals WHERE approval_id=a.id))`).get(postId);
+        if (target?.source === 'autonomous') return null;
         if (target) this.markPostUnread(postId, String(target.source));
       }
       this.db.prepare('UPDATE posts SET needs_attention = ?, updated_at = ? WHERE id = ?')
         .run(Number(needsAttention), new Date().toISOString(), postId);
       return this.getPost(postId);
     });
+    if (!post) return this.getPost(postId);
     this.sse.broadcast({ type: 'post.updated', data: post });
     this.broadcastAttention();
     return post;
@@ -153,27 +164,33 @@ export class FeedService {
     return transaction(this.db, work);
   }
 
-  private writePost(author: Agent | null, input: CreatePostInput, source: Post['source'], id: string = randomUUID()): Post {
-    const { post, dispatches } = this.commit(() => {
-      const now = new Date().toISOString();
-      const recipients = author ? null : this.recipients(input.body);
-      const mentioned = recipients?.mentionedAgentIds ?? [];
-      const requested = input.category === 'memo' ? undefined : input.category;
-      const category = !author && !mentioned.length ? 'memo' : requested ?? author?.category ?? 'general';
-      const attention = author?.lifecycleStatus === 'active' && input.needsAttention !== false;
-      this.db.prepare(`INSERT INTO posts
-        (id, author_type, author_agent_id, category, source, body, evidence_json,
-         needs_attention, mentioned_agent_ids_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, author ? 'agent' : 'human', author?.id ?? null, category, source, input.body,
-        JSON.stringify(input.evidence ?? {}), Number(attention), JSON.stringify(mentioned), now, now,
-      );
-      if (attention) this.markPostUnread(id, source);
-      indexTags(this.db, 'post', id, id, input.body, now);
-      linkAttachments(this.db, 'post', id, input.attachmentIds);
-      const dispatches = recipients ? this.enqueue(recipients, id, null, input.body) : [];
-      return { post: this.getPost(id), dispatches };
-    });
+  private insertPost(author: Agent | null, input: CreatePostInput, source: Post['source'], id: string = randomUUID()) {
+    const now = new Date().toISOString();
+    const recipients = author ? null : this.recipients(input.body);
+    const mentioned = recipients?.mentionedAgentIds ?? [];
+    const requested = input.category === 'memo' ? undefined : input.category;
+    const category = !author && !mentioned.length ? 'memo' : requested ?? author?.category ?? 'general';
+    const attention = source !== 'autonomous' && author?.lifecycleStatus === 'active' && input.needsAttention !== false;
+    this.db.prepare(`INSERT INTO posts
+      (id, author_type, author_agent_id, category, source, body, evidence_json,
+       needs_attention, mentioned_agent_ids_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, author ? 'agent' : 'human', author?.id ?? null, category, source, input.body,
+      JSON.stringify(input.evidence ?? {}), Number(attention), JSON.stringify(mentioned), now, now,
+    );
+    if (attention) this.markPostUnread(id, source);
+    indexTags(this.db, 'post', id, id, input.body, now);
+    linkAttachments(this.db, 'post', id, input.attachmentIds);
+    const dispatches = recipients ? this.enqueue(recipients, id, null, input.body) : [];
+    return { post: this.getPost(id), dispatches };
+  }
+
+  private writePost(author: Agent | null, input: CreatePostInput, source: Post['source'], id?: string): Post {
+    const { post, dispatches } = this.commit(() => this.insertPost(author, input, source, id));
+    if (source === 'autonomous') {
+      this.broadcastAutonomousPost(post);
+      return post;
+    }
     this.sse.broadcast({ type: 'post.created', data: post });
     this.broadcastAttention(post.needsAttention);
     this.notifyDispatches(dispatches);

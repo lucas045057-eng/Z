@@ -3,10 +3,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
   AdapterConfigSchema, AdapterTypeSchema, AgentRunSchema, AgentSchema, ConversationTurnSchema,
-  CreateAgentInputSchema, LifecycleStatusSchema, ModelNameSchema, UpdateAgentInputSchema,
+  AutonomousAgentConfigSchema, CreateAgentInputSchema, LifecycleStatusSchema, ModelNameSchema, UpdateAgentInputSchema,
   availableAgentHandle, inferProviderId, WorkRunSchema,
   type Agent, type AgentRun, type Attachment, type ConversationTurn, type CreateAgentInput, type LifecycleStatus,
-  type UpdateAgentInput,
+  type AutonomousAgentConfigInput, type UpdateAgentInput,
 } from '@z/shared';
 import { transaction } from '../db/database.js';
 import { HttpError } from '../utils/errors.js';
@@ -55,13 +55,15 @@ const selectAgent = `SELECT a.*, (
   SELECT json_group_array(handle ORDER BY rowid) FROM agent_handle_aliases WHERE agent_id=a.id
 ) AS handle_aliases, (
   SELECT json_group_array(skill_id ORDER BY added_at, rowid) FROM agent_skills WHERE agent_id=a.id
-) AS skill_ids FROM agents a`;
+) AS skill_ids, ac.config_json AS autonomous_config_json
+FROM agents a LEFT JOIN agent_autonomous_configs ac ON ac.agent_id = a.id`;
 
 function agentFromRow(row: Row): Agent {
   const handleAliases: string[] = JSON.parse(String(row.handle_aliases));
   return AgentSchema.parse({
     id: row.id, handle: row.handle, displayName: row.display_name, avatar: row.avatar, bio: row.bio,
     ...(handleAliases.length && { handleAliases }),
+    autonomous: row.autonomous_config_json == null ? undefined : JSON.parse(String(row.autonomous_config_json)),
     category: row.category, adapterType: row.adapter_type, lifecycleStatus: row.lifecycle_status,
     runtimeStatus: row.runtime_status, workspacePath: row.workspace_path, permissionMode: row.permission_mode,
     worktreeEnabled: Boolean(row.worktree_enabled), worktreePath: row.worktree_path,
@@ -161,6 +163,14 @@ export class AgentService {
     }
   }
 
+  private saveAutonomousConfig(agentId: string, input: AutonomousAgentConfigInput) {
+    const config = AutonomousAgentConfigSchema.parse(input);
+    this.db.prepare(`INSERT INTO agent_autonomous_configs(agent_id, config_json, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET config_json=excluded.config_json,
+        next_wakeup_at=NULL, updated_at=excluded.updated_at`)
+      .run(agentId, JSON.stringify(config), new Date().toISOString());
+  }
+
   private syncSkills(agentId: string, skillIds: string[]) {
     const ids = JSON.stringify(skillIds);
     const missing = this.db.prepare('SELECT value FROM json_each(?) EXCEPT SELECT id FROM skills').get(ids);
@@ -194,6 +204,7 @@ export class AgentService {
         Number(a.cronCatchUpEnabled ?? true), now, now,
         Number(!!tree), tree?.worktreePath ?? null, tree?.worktreeBranch ?? null, tree?.worktreeBaseRef ?? null,
       );
+      if (a.autonomous) this.saveAutonomousConfig(id, a.autonomous);
       if (a.skillIds?.length) this.syncSkills(id, a.skillIds);
     });
     const agent = this.get(id);
@@ -210,7 +221,7 @@ export class AgentService {
 
   private updateRow(id: string, input: UpdateAgentInput, binding?: WorktreeBinding | null) {
     const old = this.get(id);
-    const { skillIds, ...changes } = UpdateAgentInputSchema.parse(input);
+    const { skillIds, autonomous, ...changes } = UpdateAgentInputSchema.parse(input);
     const displayName = changes.displayName ?? old.displayName;
     const requested = changes.handle ?? (displayName === old.displayName ? old.handle : undefined);
     const handle = this.handle(id, displayName, requested);
@@ -223,6 +234,7 @@ export class AgentService {
     } else {
       executionChanged = this.updateSettings(old, { ...changes, handle }, binding);
     }
+    if (autonomous) this.saveAutonomousConfig(id, { ...old.autonomous, ...autonomous });
     if (skillIds !== undefined) this.syncSkills(id, skillIds);
     if (handle !== old.handle) {
       this.db.prepare('DELETE FROM agent_handle_aliases WHERE handle=? AND agent_id=?').run(handle, id);

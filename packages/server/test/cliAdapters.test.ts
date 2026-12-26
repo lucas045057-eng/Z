@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defaultAutonomousAgentConfig } from '@z/shared';
 import type { AdapterRunContext } from '../src/adapters/agentAdapter.js';
 import { ClaudeCodeAdapter } from '../src/adapters/claudeCodeAdapter.js';
 import { CodexCliAdapter } from '../src/adapters/codexCliAdapter.js';
@@ -74,7 +75,7 @@ function context(): AdapterRunContext {
       systemPrompt: '系统要求', rolloverSummary: '已完成第一步', segmentIndex: 2, sessionRef: null,
       runtimeStatus: 'running', lifecycleStatus: 'active', cronEnabled: false, cronCatchUpEnabled: true,
       cronPrompt: null, cronExpr: null, lastScheduledSlot: null,
-      adapterConfig: {}, skillIds: [], createdAt: now, updatedAt: now,
+      adapterConfig: {}, skillIds: [], autonomous: defaultAutonomousAgentConfig(), createdAt: now, updatedAt: now,
     },
     run: {
       id: 'run', agentId: 'agent', triggerType: 'progress_report', status: 'running', postId: null,

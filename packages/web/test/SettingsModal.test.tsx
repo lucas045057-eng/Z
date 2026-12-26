@@ -3,10 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import type { AppSettingsPublic } from '@z/shared';
 import { SettingsModal } from '../src/SettingsModal';
+import { settings } from './fixtures';
 
-const settings: AppSettingsPublic = {
-  humanProfile: { displayName: '我', avatar: '🌱' }, serverPort: 4310, lanEnabled: false,
-};
 const credentials = { lanPinPlain: '012345', lanPairToken: 'sensitive-pairing-token' };
 const url = 'http://192.168.1.6:4310/';
 const firstCode = 'data:image/png;base64,MTIz';

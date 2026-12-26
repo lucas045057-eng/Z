@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defaultAutonomousAgentConfig } from '@z/shared';
 import type { AdapterRunContext } from '../src/adapters/agentAdapter.js';
 import { PiRpcAdapter } from '../src/adapters/piRpcAdapter.js';
 import * as cli from '../src/utils/cliProcess.js';
@@ -38,7 +39,7 @@ function context(): AdapterRunContext {
       systemPrompt: '私密系统指令\n第二行', rolloverSummary: '上次已完成', segmentIndex: 2, sessionRef: null,
       runtimeStatus: 'running', lifecycleStatus: 'active', cronEnabled: false, cronCatchUpEnabled: true,
       cronPrompt: null, cronExpr: null, lastScheduledSlot: null,
-      adapterConfig: { providerId: 'pi' }, skillIds: [], createdAt: now, updatedAt: now,
+      adapterConfig: { providerId: 'pi' }, skillIds: [], autonomous: defaultAutonomousAgentConfig(), createdAt: now, updatedAt: now,
     },
     run: {
       id: 'run', agentId: 'agent', triggerType: 'progress_report', status: 'running', postId: null,

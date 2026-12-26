@@ -253,6 +253,17 @@ const authorTriggers = `
 `;
 
 const feedTriggers = searchTriggers('post') + searchTriggers('comment') + authorTriggers;
+// SQLite reparses cross-table triggers during RENAME. Restore them only once the swap is complete.
+const dropFeedTriggers = `
+  DROP TRIGGER IF EXISTS posts_search_insert;
+  DROP TRIGGER IF EXISTS posts_search_update;
+  DROP TRIGGER IF EXISTS posts_search_delete;
+  DROP TRIGGER IF EXISTS comments_search_insert;
+  DROP TRIGGER IF EXISTS comments_search_update;
+  DROP TRIGGER IF EXISTS comments_search_delete;
+  DROP TRIGGER IF EXISTS agents_search_insert;
+  DROP TRIGGER IF EXISTS agents_search_update;
+`;
 export const schemaV1 = schema + feedTriggers;
 const worktreeColumns = `
   ALTER TABLE agents ADD COLUMN worktree_enabled INTEGER NOT NULL DEFAULT 0 CHECK (worktree_enabled IN (0, 1));
@@ -310,15 +321,7 @@ function rebuildAgents(version: 3 | 6 | 7): string {
   );
   INSERT INTO agents_new (${columns}) SELECT ${columns} FROM agents;
 
-  -- SQLite reparses triggers on RENAME. Remove references to agents during the swap.
-  DROP TRIGGER IF EXISTS posts_search_insert;
-  DROP TRIGGER IF EXISTS posts_search_update;
-  DROP TRIGGER IF EXISTS posts_search_delete;
-  DROP TRIGGER IF EXISTS comments_search_insert;
-  DROP TRIGGER IF EXISTS comments_search_update;
-  DROP TRIGGER IF EXISTS comments_search_delete;
-  DROP TRIGGER IF EXISTS agents_search_insert;
-  DROP TRIGGER IF EXISTS agents_search_update;
+  ${dropFeedTriggers}
   DROP TABLE agents;
   ALTER TABLE agents_new RENAME TO agents;
   CREATE UNIQUE INDEX agents_cli_session ON agents(adapter_type, session_ref)
@@ -465,6 +468,75 @@ export const migrateFeedV5 = `
     );
   `;
 
+const migrateAutonomousV13 = `
+  CREATE TABLE posts_new (
+    id TEXT PRIMARY KEY NOT NULL,
+    author_type TEXT NOT NULL CHECK (author_type IN ('human', 'agent')),
+    author_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    category TEXT NOT NULL CHECK (category IN ('work', 'info', 'general', 'memo')),
+    source TEXT NOT NULL CHECK (source IN ('human', 'cron', 'progress_report', 'mcp', 'external', 'system', 'autonomous')),
+    body TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    needs_attention INTEGER NOT NULL DEFAULT 0 CHECK (needs_attention IN (0, 1)),
+    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+    mentioned_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  ${dropFeedTriggers}
+  ${copyAndSwap('posts', `
+    id, author_type, author_agent_id, category, source, body, evidence_json,
+    needs_attention, is_archived, mentioned_agent_ids_json, created_at, updated_at
+  `)}
+  CREATE INDEX posts_by_time ON posts(created_at);
+  CREATE INDEX posts_by_agent ON posts(author_agent_id, created_at);
+  CREATE INDEX posts_by_category ON posts(category, created_at);
+  CREATE INDEX posts_attention ON posts(created_at) WHERE needs_attention = 1;
+  ${feedTriggers}
+
+  CREATE TABLE agent_autonomous_configs (
+    agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    config_json TEXT NOT NULL,
+    next_wakeup_at TEXT,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE autonomous_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'manual')),
+    local_day TEXT NOT NULL,
+    mode TEXT CHECK (mode IN ('explore', 'thought', 'silent')),
+    status TEXT NOT NULL CHECK (status IN ('running', 'published', 'silent', 'preempted', 'skipped', 'failed')),
+    post_id TEXT REFERENCES posts(id) ON DELETE SET NULL,
+    source_url TEXT,
+    source_title TEXT,
+    topic_summary TEXT,
+    model_calls INTEGER NOT NULL DEFAULT 0 CHECK (model_calls >= 0),
+    web_fetches INTEGER NOT NULL DEFAULT 0 CHECK (web_fetches >= 0),
+    error_message TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+  );
+  CREATE INDEX autonomous_runs_by_agent_day ON autonomous_runs(agent_id, local_day);
+  CREATE INDEX autonomous_runs_by_day_status ON autonomous_runs(local_day, status);
+  CREATE INDEX autonomous_runs_by_agent_finished ON autonomous_runs(agent_id, status, finished_at);
+  CREATE TABLE autonomous_memory (
+    id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    run_id TEXT UNIQUE REFERENCES autonomous_runs(id) ON DELETE CASCADE,
+    post_id TEXT REFERENCES posts(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('explore', 'thought')),
+    topic TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    canonical_url TEXT,
+    content_hash TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX autonomous_memory_by_agent_time ON autonomous_memory(agent_id, created_at);
+  CREATE INDEX autonomous_memory_by_agent_url ON autonomous_memory(agent_id, canonical_url);
+  CREATE INDEX autonomous_memory_by_agent_hash ON autonomous_memory(agent_id, content_hash);
+`;
+
 function checkLegacyRows(db: DatabaseSync): void {
   const unsupported = db.prepare(`SELECT DISTINCT adapter_type FROM agents
     WHERE adapter_type NOT IN (${adaptersV7}) ORDER BY adapter_type`).all();
@@ -560,9 +632,10 @@ const migrations = [
     );
     CREATE INDEX agent_skills_by_skill ON agent_skills(skill_id);
   ` },
+  { version: 13, sql: migrateAutonomousV13 },
 ];
 
-export function runMigrations(db: DatabaseSync): void {
+export function runMigrations(db: DatabaseSync, throughVersion = Infinity): void {
   // SQLite ignores foreign_keys inside a transaction. Dropping agents with enforcement
   // enabled would null author references and fail on existing runs.
   if (db.isTransaction) throw new Error('Migrations require a standalone transaction');
@@ -576,6 +649,7 @@ export function runMigrations(db: DatabaseSync): void {
     const applied = db.prepare('SELECT 1 FROM schema_migrations WHERE version = ?');
     const record = db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)');
     for (const { version, sql } of migrations) {
+      if (version > throughVersion) break;
       if (applied.get(version)) {
         if (version === 5 && !db.prepare('SELECT 1 FROM post_tags LIMIT 1').get()) backfillPostTags(db);
         // M5 already recorded v2 for its indexes. Upgrade those databases in place

@@ -14,8 +14,8 @@ interface SettingsProps {
 }
 
 // Keep loopback-only credentials out of the feed's shared settings state.
-function publicSettings({ humanProfile, serverPort, lanEnabled }: AppSettingsPublic) {
-  return { humanProfile, serverPort, lanEnabled };
+function publicSettings({ humanProfile, autonomous, serverPort, lanEnabled }: AppSettingsPublic) {
+  return { humanProfile, autonomous, serverPort, lanEnabled };
 }
 
 export function SettingsModal({ isLoopback, settings, onSettings, onClose }: SettingsProps) {

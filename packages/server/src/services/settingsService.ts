@@ -1,7 +1,11 @@
 import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { HumanProfileSchema, type AppSettingsPublic, type AuthStatus, type HumanProfile, type LanStatus } from '@z/shared';
+import {
+  defaultAutonomousGlobalSettingsPublic, HumanProfileSchema, UpdateAutonomousGlobalSettingsInputSchema,
+  type AppSettingsPublic, type AuthStatus, type AutonomousGlobalSettingsPublic, type HumanProfile, type LanStatus,
+  type UpdateAutonomousGlobalSettingsInput,
+} from '@z/shared';
 import { transaction } from '../db/database.js';
 import { hashPin, hashToken, newPin, randomSecret, signSession, verifyPin, verifySession, verifyToken } from '../utils/crypto.js';
 import { HttpError } from '../utils/errors.js';
@@ -15,7 +19,12 @@ function lanIp(): string | undefined {
   return candidates.find(ip => /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(ip)) ?? candidates[0];
 }
 
+type AutonomousGlobalSettingsInternal = Omit<AutonomousGlobalSettingsPublic, 'hasSearchApiKey'> & {
+  searchApiKey?: string;
+};
+
 interface Settings {
+  autonomous_settings: AutonomousGlobalSettingsInternal;
   lan_enabled: boolean;
   lan_pin_hash: string;
   lan_pin_plain: string;
@@ -49,8 +58,9 @@ export class SettingsService {
     this.setPort(port);
   }
 
-  private read<K extends keyof Settings>(key: K): Settings[K] {
+  private read<K extends keyof Settings>(key: K, fallback?: Settings[K]): Settings[K] {
     const row = this.db.prepare('SELECT value_json FROM app_settings WHERE key=?').get(key);
+    if (!row && fallback !== undefined) return fallback;
     if (!row) throw new Error('Missing application setting: ' + key);
     return JSON.parse(String(row.value_json)) as Settings[K];
   }
@@ -69,6 +79,8 @@ export class SettingsService {
   }
 
   private notify() {
+    // A combined PATCH publishes one snapshot after both changes commit.
+    if (this.db.isTransaction) return;
     this.sse.broadcast({ type: 'settings.updated', data: this.publicSettings(false) });
   }
 
@@ -77,11 +89,51 @@ export class SettingsService {
   get port() { return this.read('server_port'); }
   setPort(port: number) { this.set('server_port', port); }
 
+  autonomousSettings(): AutonomousGlobalSettingsInternal {
+    const { hasSearchApiKey, ...defaults } = defaultAutonomousGlobalSettingsPublic();
+    return this.read('autonomous_settings', defaults);
+  }
+
+  publicAutonomousSettings(): AutonomousGlobalSettingsPublic {
+    const { searchApiKey, ...settings } = this.autonomousSettings();
+    return { ...settings, hasSearchApiKey: Boolean(searchApiKey) };
+  }
+
+  updateAutonomousSettings(patch: UpdateAutonomousGlobalSettingsInput, options?: { allowSearchConfig?: boolean }) {
+    if (!options?.allowSearchConfig && ('searchProvider' in patch || 'searchBaseUrl' in patch || 'searchApiKey' in patch)) {
+      throw new HttpError(403, '仅本机可修改搜索服务与密钥');
+    }
+    const { searchApiKey, ...changes } = UpdateAutonomousGlobalSettingsInputSchema.parse(patch);
+    const next = { ...this.autonomousSettings(), ...changes };
+    if (searchApiKey !== undefined) {
+      if (searchApiKey) next.searchApiKey = searchApiKey;
+      else delete next.searchApiKey;
+    }
+    if (next.searchProvider === 'searxng' && !next.searchBaseUrl) {
+      throw new HttpError(400, '使用 SearXNG 时请填写服务地址');
+    }
+    if ((next.searchProvider === 'tavily' || next.searchProvider === 'brave') && !next.searchApiKey) {
+      throw new HttpError(400, '请填写搜索服务的 API Key');
+    }
+    this.set('autonomous_settings', next);
+    this.notify();
+  }
+
   publicSettings(loopback: boolean): AppSettingsPublic {
     return {
-      humanProfile: this.humanProfile, lanEnabled: this.lanEnabled, serverPort: this.port,
+      humanProfile: this.humanProfile, autonomous: this.publicAutonomousSettings(),
+      lanEnabled: this.lanEnabled, serverPort: this.port,
       ...(loopback ? { lanPinPlain: this.read('lan_pin_plain'), lanPairToken: this.read('lan_pair_token') } : {}),
     };
+  }
+
+  updateSettings(patch: { humanProfile?: Partial<HumanProfile>; autonomous?: UpdateAutonomousGlobalSettingsInput },
+    options?: { allowSearchConfig?: boolean }) {
+    transaction(this.db, () => {
+      if (patch.humanProfile) this.updateProfile(patch.humanProfile);
+      if (patch.autonomous) this.updateAutonomousSettings(patch.autonomous, options);
+    });
+    this.notify();
   }
 
   updateProfile(patch: Partial<HumanProfile>) {

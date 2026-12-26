@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { PostSchema } from '@z/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openDatabase } from '../src/db/database.js';
+import { openDatabase, transaction } from '../src/db/database.js';
 import { AgentService } from '../src/services/agentService.js';
 import { FeedService, type DispatchEvent } from '../src/services/feedService.js';
+import { NotificationService } from '../src/services/notificationService.js';
 import { SseHub } from '../src/services/sseHub.js';
 
 let db: DatabaseSync;
@@ -160,6 +161,62 @@ describe('human routing', () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(delivered).toEqual([a.id, b.id]);
     expect(feed.getPost(post.id).activeRuns.map(run => run.agentId)).toEqual([a.id, b.id]);
+  });
+});
+
+describe('autonomous posts', () => {
+  it('publishes only to the feed and keeps normal reply notifications', () => {
+    const author = addAgent('author');
+    const notifications = new NotificationService(db, agents, sse);
+    const events = vi.spyOn(sse, 'broadcast').mockImplementation(() => { expect(db.isTransaction).toBe(false); });
+    const evidence = { links: [{ title: '出处', url: 'https://example.org/article' }] };
+    const post = transaction(db, () => feed.insertAutonomousPostInTx(author.id, {
+      body: '@author #阅读 摘录', evidence, needsAttention: true,
+    }));
+    expect(events).not.toHaveBeenCalled();
+    feed.broadcastAutonomousPost(post);
+    expect(PostSchema.parse(post)).toMatchObject({ source: 'autonomous', needsAttention: false, evidence, mentionedAgentIds: [] });
+    expect(post).not.toHaveProperty('unreadKey');
+    expect(feed.list().items).toEqual([post]);
+    expect(feed.list({ tag: '阅读' }).items).toEqual([post]);
+    expectNoDispatch();
+    expect(feed.setPostAttention(post.id, true).needsAttention).toBe(false);
+    expect(events.mock.calls).toEqual([[{ type: 'post.created', data: post }]]);
+    expect(feed.getAttentionCount()).toBe(0);
+    expect(db.prepare('SELECT * FROM unread_activity').all()).toEqual([]);
+    expect(notifications.list('all')).toMatchObject({ unreadCount: 0, items: [] });
+
+    const question = feed.createHumanComment(post.id, { body: '能再讲讲吗？' });
+    expect(dispatches.map(item => item.run.agentId)).toEqual([author.id]);
+    const reply = feed.createAgentComment(author.id, post.id, { body: '补充细节', parentCommentId: question.id });
+    expect(events).toHaveBeenCalledWith({ type: 'notifications.updated', data: { unreadCount: 1, pendingApprovalCount: 0 } });
+    expect(notifications.list('all')).toMatchObject({
+      unreadCount: 1, items: [{ kind: 'comment', id: 'comment:' + reply.id, read: false }],
+    });
+    expect(feed.getAttentionCount()).toBe(1);
+    expect(notifications.seen([reply.unreadKey!]).unreadCount).toBe(0);
+    expect(feed.getAttentionCount()).toBe(0);
+  });
+
+  it('rolls back without publishing and can reuse the reserved ID for a silent standalone post', () => {
+    const author = addAgent('author');
+    const events = vi.spyOn(sse, 'broadcast');
+    const id = randomUUID();
+    const input = { body: '#阅读 事务内发布', needsAttention: true };
+    expect(() => feed.insertAutonomousPostInTx(author.id, input, id)).toThrow(/transaction/i);
+    expect(() => transaction(db, () => {
+      feed.insertAutonomousPostInTx(author.id, input, id);
+      throw new Error('cancel publication');
+    })).toThrow('cancel publication');
+    expect(feed.list().items).toEqual([]);
+    expect(db.prepare('SELECT * FROM post_tags').all()).toEqual([]);
+    expect(events).not.toHaveBeenCalled();
+
+    const post = feed.createAgentPost(author.id, { ...input, source: 'autonomous' }, id);
+    expect(post).toMatchObject({ id, source: 'autonomous', needsAttention: false });
+    expect(post).not.toHaveProperty('unreadKey');
+    expect(feed.list({ tag: '阅读' }).items).toEqual([post]);
+    expect(events.mock.calls).toEqual([[{ type: 'post.created', data: post }]]);
   });
 });
 
