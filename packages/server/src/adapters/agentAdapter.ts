@@ -47,7 +47,20 @@ export interface AdapterRunResult {
   meta?: Record<string, unknown>;
 }
 
+export interface IsolatedRunRequest {
+  agent: Pick<Agent, 'id' | 'displayName' | 'adapterType' | 'adapterConfig'>;
+  prompt: string;
+  /** Always a freshly created empty temp directory owned by the caller. */
+  cwd: string;
+  signal: AbortSignal;
+}
+
+export interface IsolatedRunResult {
+  replyText: string;
+}
+
 export interface AgentAdapter {
+  runIsolated?(request: IsolatedRunRequest): Promise<IsolatedRunResult>;
   run(context: AdapterRunContext): Promise<AdapterRunResult>;
   disposeAgent?(agentId: string): Promise<void>;
   closeAll?(): Promise<void>;

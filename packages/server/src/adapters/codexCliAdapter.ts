@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { type CliOptions, runCli } from '../utils/cliProcess.js';
 import { toWslPath } from '../utils/wsl.js';
-import type { AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
+import type { IsolatedRunRequest, IsolatedRunResult, AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
 
 const itemSchema = z.object({
@@ -11,6 +11,32 @@ const itemSchema = z.object({
 
 export class CodexCliAdapter implements AgentAdapter {
   constructor(private readonly options: CliOptions = {}) {}
+
+  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+    const { model, reasoningEffort, serviceTier, wslDistro } = agent.adapterConfig;
+    const args = ['exec'];
+    if (model) args.push('-c', 'model=' + JSON.stringify(model));
+    if (reasoningEffort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(reasoningEffort));
+    if (serviceTier) args.push('-c', 'service_tier=' + JSON.stringify(serviceTier));
+    args.push('--ephemeral', '--ignore-rules', '-s', 'read-only', '-C', wslDistro ? toWslPath(cwd) : cwd,
+      '--json', '--skip-git-repo-check', '-');
+    let replyText = '';
+    let failure = '';
+    const onLog = () => {};
+    await runCli('codex', this.options, { cwd, wslDistro, stdin: prompt, signal, args, onLog, onLine(line) {
+      const event = readEvent(line, onLog);
+      if (event.type === 'error' || event.type === 'turn.failed') {
+        const error = z.object({ message: z.string() }).safeParse(event.error ?? event);
+        failure = error.data?.message || failure || 'Codex 运行失败';
+        if (event.type === 'turn.failed') throw new Error(failure);
+      }
+      if (event.type !== 'item.completed') return;
+      const item = itemSchema.safeParse(event.item).data;
+      if (item?.type === 'agent_message' && item.text) replyText = item.text;
+    } });
+    if (failure && !replyText) throw new Error(failure);
+    return { replyText };
+  }
 
   async run(ctx: AdapterRunContext): Promise<AdapterRunResult> {
     const input = cliInput(ctx);

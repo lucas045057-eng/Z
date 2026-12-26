@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { resolveManifestLaunch } from '../services/providerRegistry.js';
 import { cliEnvironment, killTree, resolveCommand, type CliOptions } from '../utils/cliProcess.js';
 import { resolveWslCommand, stripWslNotice, toWslPath, wslSpawnArgs } from '../utils/wsl.js';
-import type { AdapterRunContext, AdapterRunResult, AgentAdapter } from './agentAdapter.js';
+import type { IsolatedRunRequest, IsolatedRunResult, AdapterRunContext, AdapterRunResult, AgentAdapter } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
 
 const state = z.object({ sessionFile: z.string().nullish(), sessionId: z.string().nullish() });
@@ -18,7 +18,11 @@ const assistant = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })).default([]),
 });
 
-async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunContext, message: string) {
+type RpcContext = Pick<AdapterRunContext, 'signal' | 'onLog' | 'onStep'> & { wslDistro?: string } & (
+  { isolated: true } | { isolated: false; onSessionRef?: AdapterRunContext['onSessionRef'] }
+);
+
+async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, message: string) {
   const { signal, onLog, onStep } = ctx;
   let exited = false;
   let drain: NodeJS.Timeout | undefined;
@@ -35,6 +39,7 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
       }, 1000);
     });
   });
+  let ready = false;
   let sessionRef: string | undefined;
   let replyText = '';
   let assistantError = '';
@@ -65,13 +70,16 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
     }
     if (settled) return;
     if (event.type === 'response') {
-      if (event.command === 'get_state' && !sessionRef) {
-        const parsed = state.safeParse(event.data);
-        const ref = parsed.data?.sessionFile || parsed.data?.sessionId;
-        if (!ref?.trim()) throw new Error('Pi 未返回会话标识');
+      if (event.command === 'get_state' && !ready) {
+        ready = true;
         clearTimeout(handshake);
-        sessionRef = ref;
-        ctx.onSessionRef?.(ref);
+        if (!ctx.isolated) {
+          const parsed = state.safeParse(event.data);
+          const ref = parsed.data?.sessionFile || parsed.data?.sessionId;
+          if (!ref?.trim()) throw new Error('Pi 未返回会话标识');
+          sessionRef = ref;
+          ctx.onSessionRef?.(ref);
+        }
         signal.throwIfAborted();
         send({ type: 'prompt', message });
       } else if (event.command === 'prompt' && handled.safeParse(event.data).success) {
@@ -80,7 +88,7 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
       }
       return;
     }
-    if (!sessionRef) return;
+    if (!ready) return;
     switch (event.type) {
       case 'message_update': {
         const parsed = delta.safeParse(event.assistantMessageEvent);
@@ -143,7 +151,7 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
   const diagnostics = createInterface({ input: child.stderr, crlfDelay: Infinity });
   diagnostics.on('error', fail);
   diagnostics.on('line', (line: string) => {
-    const text = ctx.agent.adapterConfig.wslDistro ? stripWslNotice(line) : line;
+    const text = ctx.wslDistro ? stripWslNotice(line) : line;
     if (!text) return;
     stderr = (stderr + text + '\n').slice(-2048);
     try { onLog(text + '\n'); }
@@ -151,7 +159,8 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
   });
   signal.addEventListener('abort', abort, { once: true });
   try {
-    send({ type: 'get_state' });
+    if (signal.aborted) abort();
+    else send({ type: 'get_state' });
     const code = await closed;
     await stopping;
     signal.throwIfAborted();
@@ -172,6 +181,31 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: AdapterRunCont
 
 export class PiRpcAdapter implements AgentAdapter {
   constructor(private readonly options: CliOptions = {}) {}
+
+  private async launch(cwd: string, signal: AbortSignal, args: string[], wslDistro?: string) {
+    const manifest = resolveManifestLaunch('pi');
+    const env = cliEnvironment(this.options.env, undefined, this.options.readProxy);
+    const launch = wslDistro
+      ? wslSpawnArgs(wslDistro, cwd, ...await resolveWslCommand(wslDistro, manifest.command, args))
+      : resolveCommand(this.options.executable ?? manifest.command, env);
+    signal.throwIfAborted();
+    return spawn(launch.file, wslDistro ? launch.args : [...launch.args, ...args], {
+      cwd: wslDistro ? undefined : cwd, env: wslDistro ? { ...env, WSL_UTF8: '1' } : env,
+      shell: false, windowsHide: true, detached: process.platform !== 'win32',
+    });
+  }
+
+  async runIsolated({ agent, signal, prompt, cwd }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+    signal.throwIfAborted();
+    const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
+    const args = [...resolveManifestLaunch('pi').args, '--no-session', '--no-tools', '--no-extensions', '--no-mcp',
+      '--no-skills', '--no-prompt-templates', '--no-context-files'];
+    if (model) args.push('--model', model);
+    if (reasoningEffort) args.push('--thinking', ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : 'xhigh');
+    const child = await this.launch(cwd, signal, args, wslDistro);
+    const { replyText } = await runRpc(child, { signal, wslDistro, onLog: () => {}, onStep: () => {}, isolated: true }, prompt);
+    return { replyText };
+  }
 
   async run(ctx: AdapterRunContext): Promise<AdapterRunResult> {
     const { agent, signal } = ctx;
@@ -195,16 +229,8 @@ export class PiRpcAdapter implements AgentAdapter {
         await writeFile(path, agent.systemPrompt, { mode: 0o600, flag: 'wx' });
         args.push('--append-system-prompt', wslDistro ? toWslPath(path) : path);
       }
-      const env = cliEnvironment(this.options.env, undefined, this.options.readProxy);
-      const launch = wslDistro
-        ? wslSpawnArgs(wslDistro, cwd, ...await resolveWslCommand(wslDistro, manifest.command, args))
-        : resolveCommand(this.options.executable ?? manifest.command, env);
-      signal.throwIfAborted();
-      const child = spawn(launch.file, wslDistro ? launch.args : [...launch.args, ...args], {
-        cwd: wslDistro ? undefined : cwd, env: wslDistro ? { ...env, WSL_UTF8: '1' } : env,
-        shell: false, windowsHide: true, detached: process.platform !== 'win32',
-      });
-      return await runRpc(child, ctx, stdin);
+      const child = await this.launch(cwd, signal, args, wslDistro);
+      return await runRpc(child, { ...ctx, wslDistro, isolated: false }, stdin);
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     }

@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import {
-  client, ndJsonStream, PROTOCOL_VERSION, type ClientConnection, type NewSessionRequest,
+  client, ndJsonStream, PROTOCOL_VERSION, RequestError, type ClientConnection, type NewSessionRequest,
 } from '@agentclientprotocol/sdk';
 import type { Agent } from '@z/shared';
 import { AcpBridge } from '../mcp/acpBridge.js';
@@ -12,13 +12,34 @@ import { cliEnvironment, killOrphans, killTree } from '../utils/cliProcess.js';
 import {
   fromWslPath, isPosixPath, isWindowsDrivePath, resolveWslCommand, stripWslNotice, toWslPath, wslSpawnArgs,
 } from '../utils/wsl.js';
-import { AcpTurn } from './acpTurn.js';
-import type { AdapterRunContext, AgentAdapter } from './agentAdapter.js';
+import { AcpTurn, checkAcpRegion } from './acpTurn.js';
+import type { IsolatedRunRequest, IsolatedRunResult, AdapterRunContext, AgentAdapter } from './agentAdapter.js';
 import { cliInput } from './cliInput.js';
 
 function key(agent: Agent) {
   const { command, args = [], providerId, model, wslDistro } = agent.adapterConfig;
   return JSON.stringify([agent.id, agent.workspacePath, command, args, providerId, model, wslDistro, agent.segmentIndex]);
+}
+
+function spawnPeer(cwd: string, command: string, args: string[], env: NodeJS.ProcessEnv, wslDistro?: string) {
+  if (wslDistro) env.WSL_UTF8 = '1';
+  const launch = wslDistro ? wslSpawnArgs(wslDistro, cwd, command, args) : resolveProviderCommand(command, env);
+  return spawn(launch.file, wslDistro ? launch.args : [...launch.args, ...args], {
+    cwd: wslDistro ? undefined : cwd, env, shell: false, windowsHide: true,
+    detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+async function stopPeer(child: ChildProcessWithoutNullStreams, startedAt: number, exited: Promise<void>, close: () => void) {
+  const killing = child.exitCode === null && child.signalCode === null
+    ? killTree(child) : killOrphans(child, startedAt);
+  close();
+  await killing;
+  // A detached descendant may retain copies of its launcher's pipe handles.
+  child.stdin.destroy();
+  child.stdout.destroy();
+  child.stderr.destroy();
+  await exited;
 }
 
 class AcpEntry {
@@ -33,12 +54,7 @@ class AcpEntry {
 
   constructor(readonly key: string, readonly cwd: string, command: string, args: string[], private readonly wslDistro?: string) {
     const env = cliEnvironment(process.env, wslDistro ? undefined : this.bridge.secret);
-    if (wslDistro) env.WSL_UTF8 = '1';
-    const launch = wslDistro ? wslSpawnArgs(wslDistro, cwd, command, args) : resolveProviderCommand(command, env);
-    const child = this.child = spawn(launch.file, wslDistro ? launch.args : [...launch.args, ...args], {
-      cwd: wslDistro ? undefined : cwd, env, shell: false, windowsHide: true,
-      detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const child = this.child = spawnPeer(cwd, command, args, env, wslDistro);
     this.exited = new Promise(done => child.once('close', () => done()));
     const stream = ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
     this.connection = client()
@@ -134,16 +150,10 @@ class AcpEntry {
 
   async stop() {
     // Start taskkill while the launcher still owns its descendants.
-    const killing = this.child.exitCode === null && this.child.signalCode === null
-      ? killTree(this.child) : killOrphans(this.child, this.startedAt);
-    this.connection.close();
-    this.bridge.close();
-    await killing;
-    // A detached descendant may retain copies of its launcher's pipe handles.
-    this.child.stdin.destroy();
-    this.child.stdout.destroy();
-    this.child.stderr.destroy();
-    await this.exited;
+    await stopPeer(this.child, this.startedAt, this.exited, () => {
+      this.connection.close();
+      this.bridge.close();
+    });
   }
 }
 
@@ -155,6 +165,65 @@ export class AcpAdapter implements AgentAdapter {
     const entry = this.entries.get(agent.id);
     if (entry && !entry.connection.signal.aborted && entry.key === key(agent)
       && entry.sessionId === agent.sessionRef) return entry;
+  }
+
+  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+    signal.throwIfAborted();
+    const binding = applyProviderDefaults({ adapterType: agent.adapterType, adapterConfig: agent.adapterConfig });
+    const { command, args = [], wslDistro } = binding.adapterConfig;
+    if (!command) throw new Error('请填写 ACP 启动命令');
+    const [binary, argv] = wslDistro ? await resolveWslCommand(wslDistro, command, args) : [command, args];
+    signal.throwIfAborted();
+    const started = Date.now();
+    const child = spawnPeer(cwd, binary, argv, cliEnvironment(), wslDistro);
+    const exited = new Promise<void>(done => child.once('close', () => done()));
+    let sessionId: string | undefined;
+    let replyText = '';
+    let diagnostic = '';
+    const deny = async (): Promise<never> => { throw new RequestError(-32000, '自主活动禁止访问本地文件'); };
+    const connection = client()
+      .onNotification('session/update', ({ params }) => {
+        const { update } = params;
+        if (sessionId && params.sessionId === sessionId && update.sessionUpdate === 'agent_message_chunk'
+          && update.content.type === 'text') replyText += update.content.text;
+      })
+      .onRequest('session/request_permission', async ({ params }) => {
+        const reject = params.options.find(option => option.kind === 'reject_once');
+        return reject ? { outcome: { outcome: 'selected' as const, optionId: reject.optionId } }
+          : { outcome: { outcome: 'cancelled' as const } };
+      })
+      .onRequest('fs/read_text_file', deny)
+      .onRequest('fs/write_text_file', deny)
+      .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+    const fail = (error: Error) => connection.close(error);
+    child.on('error', fail);
+    child.stdin.on('error', fail);
+    child.stderr.on('error', fail).setEncoding('utf8').on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-2048); });
+    child.once('exit', code => fail(new Error('ACP 进程退出 (' + code + ')')));
+    let stopping: Promise<void> | undefined;
+    const stop = () => stopping ??= stopPeer(child, started, exited, () => connection.close());
+    const abort = () => { void stop(); };
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const peer = connection.agent;
+      const init = await peer.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+      if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('不支持此 ACP 协议版本');
+      const created = await peer.request('session/new', { cwd: wslDistro ? toWslPath(cwd) : cwd, mcpServers: [] });
+      sessionId = created.sessionId;
+      if (!sessionId.trim()) throw new Error('ACP 未返回会话标识');
+      const result = await peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
+      signal.throwIfAborted();
+      if (result.stopReason === 'cancelled') throw new Error('ACP 已取消本次操作');
+      checkAcpRegion(binding, replyText);
+      return { replyText };
+    } catch (error) {
+      signal.throwIfAborted();
+      checkAcpRegion(binding, replyText + '\n' + diagnostic + '\n' + String(error));
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      await stop();
+    }
   }
 
   async run(ctx: AdapterRunContext) {

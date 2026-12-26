@@ -21,6 +21,13 @@ function targetPaths(tool: ToolCallUpdate) {
   return paths.size ? [...paths] : (tool.locations ?? []).map(location => location.path);
 }
 
+export function checkAcpRegion(agent: Parameters<typeof inferProviderId>[0], message: string) {
+  if (inferProviderId(agent) === 'antigravity'
+    && /#3501|not eligible for Antigravity|not currently available in your location/i.test(message)) {
+    throw new Error('Antigravity 当前地区不可用（#3501），请检查代理出口地区或账号资格');
+  }
+}
+
 export class AcpTurn {
   replyText = '';
   private readonly tools = new Map<string, ToolCallUpdate>();
@@ -58,10 +65,7 @@ export class AcpTurn {
   checkRegion(diagnostic = '') {
     // A peer may stream its refusal in several chunks, then reject the RPC with only a generic error.
     const message = this.replyText + this.pendingText + '\n' + diagnostic;
-    if (!this.tools.size && inferProviderId(this.ctx.agent) === 'antigravity'
-      && /#3501|not eligible for Antigravity|not currently available in your location/i.test(message)) {
-      throw new Error('Antigravity 当前地区不可用（#3501），请检查代理出口地区或账号资格');
-    }
+    if (!this.tools.size) checkAcpRegion(this.ctx.agent, message);
   }
 
   private writeKey(path: string) {

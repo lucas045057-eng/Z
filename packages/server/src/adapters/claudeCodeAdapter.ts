@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { providerReasoningEfforts } from '@z/shared';
 import { type CliOptions, runCli } from '../utils/cliProcess.js';
-import type { AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
+import type { IsolatedRunRequest, IsolatedRunResult, AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
+import { toWslPath } from '../utils/wsl.js';
 
 const assistantMessage = z.object({
   content: z.array(z.object({
@@ -17,6 +18,37 @@ const assistantMessage = z.object({
 
 export class ClaudeCodeAdapter implements AgentAdapter {
   constructor(private readonly options: CliOptions = {}) {}
+
+  async runIsolated({ agent, cwd, prompt, signal }: IsolatedRunRequest): Promise<IsolatedRunResult> {
+    signal.throwIfAborted();
+    const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
+    const dir = await mkdtemp(join(this.options.tempDir ?? tmpdir(), 'z-isolated-'));
+    try {
+      const config = join(dir, 'mcp.json');
+      await writeFile(config, JSON.stringify({ mcpServers: {} }), { flag: 'wx', mode: 0o600 });
+      const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan', '--tools', '',
+        '--no-session-persistence', '--strict-mcp-config', '--mcp-config', wslDistro ? toWslPath(config) : config];
+      if (model) args.push('--model', model);
+      if (reasoningEffort && providerReasoningEfforts.claude_code.includes(reasoningEffort)) args.push('--effort', reasoningEffort);
+      let replyText = '';
+      const onLog = () => {};
+      await runCli('claude', this.options, { args, cwd, wslDistro, signal, stdin: prompt, onLog, onLine(line) {
+        const event = readEvent(line, onLog);
+        if (event.type === 'assistant') {
+          const blocks = assistantMessage.safeParse(event.message).data?.content;
+          replyText = blocks?.filter(block => block.type === 'text').map(block => block.text).join('\n') || replyText;
+        } else if (event.type === 'result') {
+          if (event.is_error || String(event.subtype).startsWith('error')) {
+            throw new Error(String(event.result || event.errors || 'Claude 运行失败'));
+          }
+          if (typeof event.result === 'string' && event.result) replyText = event.result;
+        }
+      } });
+      return { replyText };
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
 
   async run(ctx: AdapterRunContext): Promise<AdapterRunResult> {
     ctx.signal.throwIfAborted();
